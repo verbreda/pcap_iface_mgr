@@ -1,0 +1,106 @@
+#pragma once
+
+#include "pcap_iface_mgr/packet_stats.hpp"
+#include "pcap_iface_mgr/types.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <pcap/pcap.h>
+
+namespace pcap_iface_mgr {
+
+class InterfaceSession {
+ public:
+  InterfaceSession(std::string name, MacAddress mac, Ipv4Address ipv4);
+  ~InterfaceSession();
+
+  InterfaceSession(const InterfaceSession&) = delete;
+  InterfaceSession& operator=(const InterfaceSession&) = delete;
+
+  const std::string& name() const { return name_; }
+  MacAddress mac() const;
+  Ipv4Address ipv4() const;
+
+  void update_addresses(MacAddress mac, Ipv4Address ipv4);
+
+  Status open();
+  Status close();
+
+  Status start_capture(CaptureCallback callback, void* user);
+  void stop_capture();
+
+  // Starts `thread_count` transmit workers. Each worker repeatedly calls
+  // `provider` to obtain the next frame. The provider controls pacing via
+  // TransmitFrame::period_us. Return false from provider to stop that worker.
+  Status start_transmit(uint32_t thread_count,
+      TransmitProvider provider,
+      void* user,
+      TransmitResultCallback result_callback = nullptr);
+  void stop_transmit();
+
+  // Sends a single frame on the open pcap handle. Safe to call while capture
+  // is active; transmit workers use the same pcap mutex.
+  Status send(const uint8_t* data, uint32_t length);
+
+  Status set_filter(const std::string& filter_expression);
+
+  bool capture_active() const { return capture_active_.load(); }
+  bool transmit_active() const { return transmit_active_.load(); }
+  bool is_open() const;
+
+  PacketStats& stats() { return stats_; }
+  const PacketStats& stats() const { return stats_; }
+
+  std::string last_error() const;
+
+ private:
+  void capture_thread_main();
+  void transmit_thread_main();
+  void stop_capture_locked();
+  void stop_transmit_locked();
+  void set_error(const std::string& message);
+
+  void disable_rx_offloads();
+  void restore_rx_offloads();
+  uint32_t recv_one(uint8_t* buffer, struct timeval* ts);
+
+  std::string name_;
+  MacAddress mac_;
+  Ipv4Address ipv4_;
+
+  mutable std::mutex state_mutex_;
+  mutable std::mutex pcap_mutex_;
+  mutable std::mutex error_mutex_;
+
+  pcap_t* pcap_ = nullptr;
+  bpf_u_int32 pcap_net_ = 0;
+  bpf_u_int32 pcap_mask_ = 0xFFFFFFFFu;
+  std::string filter_expression_;
+  std::string last_error_;
+  char pcap_errbuf_[256] = {};
+
+  bool gro_disabled_by_us_ = false;
+  bool lro_disabled_by_us_ = false;
+
+  std::atomic<bool> capture_active_ {false};
+  std::atomic<bool> transmit_active_ {false};
+
+  CaptureCallback capture_callback_;
+  void* capture_user_ = nullptr;
+  std::thread capture_thread_;
+
+  TransmitProvider transmit_provider_;
+  TransmitResultCallback transmit_result_callback_;
+  void* transmit_user_ = nullptr;
+  uint32_t transmit_thread_count_ = 0;
+  std::vector<std::thread> transmit_threads_;
+
+  PacketStats stats_;
+};
+
+} // namespace pcap_iface_mgr
