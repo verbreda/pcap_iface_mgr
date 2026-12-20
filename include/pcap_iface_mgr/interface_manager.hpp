@@ -14,6 +14,10 @@
 
 namespace pcap_iface_mgr {
 
+// Enumerates interfaces via libpcap. On failure returns an empty list and,
+// when `error` is non-null, writes a human-readable reason to it.
+std::vector<InterfaceInfo> discover_interfaces(std::string* error = nullptr);
+
 class InterfaceManager {
  public:
   InterfaceManager();

@@ -54,16 +54,17 @@ InterfaceManager::~InterfaceManager() {
   close_all();
 }
 
-Status InterfaceManager::refresh() {
+std::vector<InterfaceInfo> discover_interfaces(std::string* error) {
   char errbuf[PCAP_ERRBUF_SIZE] = {};
   pcap_if_t* all_devs = nullptr;
   if (pcap_findalldevs(&all_devs, errbuf) < 0) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    last_error_ = errbuf[0] != '\0' ? errbuf : "pcap_findalldevs failed";
-    return Status::Error;
+    if (error != nullptr) {
+      *error = errbuf[0] != '\0' ? errbuf : "pcap_findalldevs failed";
+    }
+    return {};
   }
 
-  std::map<std::string, InterfaceInfo> discovered;
+  std::vector<InterfaceInfo> result;
   for (pcap_if_t* dev = all_devs; dev != nullptr; dev = dev->next) {
     if (dev->name == nullptr) continue;
     InterfaceInfo info;
@@ -82,9 +83,27 @@ Status InterfaceManager::refresh() {
         break;
       }
     }
-    discovered.emplace(info.name, info);
+    result.push_back(std::move(info));
   }
   pcap_freealldevs(all_devs);
+
+  if (error != nullptr) error->clear();
+  return result;
+}
+
+Status InterfaceManager::refresh() {
+  std::string discovery_error;
+  const std::vector<InterfaceInfo> found = discover_interfaces(&discovery_error);
+  if (!discovery_error.empty()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_error_ = discovery_error;
+    return Status::Error;
+  }
+
+  std::map<std::string, InterfaceInfo> discovered;
+  for (const InterfaceInfo& info : found) {
+    discovered.emplace(info.name, info);
+  }
 
   std::vector<std::unique_ptr<InterfaceSession>> removed;
   {
