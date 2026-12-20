@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 David Verbree
+
 add_executable(pcap_iface_mgr_tests
   packet_stats_test.cpp
 )

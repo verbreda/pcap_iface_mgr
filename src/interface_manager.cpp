@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 David Verbree
+
 #include "interface_manager.hpp"
 
 #include <arpa/inet.h>

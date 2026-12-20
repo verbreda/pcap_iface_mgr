@@ -1,0 +1,42 @@
+pcap_iface_mgr TODO
+===================
+
+Active / near-term
+------------------
+- [ ] Add CMake install/export configuration (pcap_iface_mgrConfig.cmake) and
+      pkg-config metadata so applications can use find_package()/pkg-config
+      instead of add_subdirectory().
+- [ ] Clarify transmit worker completion semantics. When a provider returns
+      false, its worker exits but transmit_active() currently remains true
+      until stop_transmit() is called. Consider auto-deactivating when all
+      workers finish, and add a regression test.
+- [ ] Expose data-only bandwidth counters if applications need rates without
+      the 24-byte wire overhead; PacketStats currently exposes wire bandwidth.
+- [ ] Add optional logging/event callbacks for capture oversize/drop events,
+      pcap errors, and injection failures.
+- [ ] Revisit packet length semantics: with snaplen=2048, libpcap truncates
+      larger captured frames to 2048 bytes. Decide whether to capture original
+      wire length separately or document/enforce the current no-distinction
+      policy more strictly.
+
+Testing
+-------
+- [ ] Add ThreadSanitizer CI coverage for capture/transmit/stats concurrency.
+- [ ] Add tests for transmit provider exceptions, send failure paths, filter
+      changes while capturing, refresh during active capture, and concurrent
+      open/close operations.
+- [ ] Exercise multiple interfaces in loopback/network-namespace integration
+      tests and cover oversized-frame behavior.
+- [ ] Add code coverage reporting.
+
+Portability / robustness
+------------------------
+- [ ] Document Linux-only dependencies (ethtool ioctls, ifreq, pcap_inject,
+      pcap immediate/nonblocking mode) and add explicit platform guards.
+- [ ] Review promiscuous-mode behavior on loopback and devices that reject it.
+- [ ] Add graceful handling for interface removal while a session is open.
+
+Documentation
+-------------
+- [ ] Keep README.md and the GitHub wiki in sync when the API changes.
+- [ ] Consider generating API reference documentation from the public headers.
