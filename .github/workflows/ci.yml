@@ -36,8 +36,13 @@ jobs:
       - name: Build
         run: cmake --build build/ci --parallel 2
 
-      - name: Run tests
-        run: ctest --test-dir build/ci --output-on-failure
+      - name: Run unit tests
+        run: ctest --test-dir build/ci --output-on-failure -E loopback
+
+      - name: Run loopback integration tests
+        run: |
+          sudo ip link set lo up
+          sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/ci" --output-on-failure -R loopback
 
   sanitizers:
     name: AddressSanitizer and UBSan
@@ -63,5 +68,10 @@ jobs:
       - name: Build
         run: cmake --build build/sanitizers --parallel 2
 
-      - name: Run tests
-        run: ctest --test-dir build/sanitizers --output-on-failure
+      - name: Run unit tests
+        run: ctest --test-dir build/sanitizers --output-on-failure -E loopback
+
+      - name: Run loopback integration tests
+        run: |
+          sudo ip link set lo up
+          sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/sanitizers" --output-on-failure -R loopback

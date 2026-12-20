@@ -23,6 +23,10 @@ cmake --build build/debug -j
 ctest --test-dir build/debug --output-on-failure
 ```
 
+The loopback send/receive integration tests need raw-capture privileges
+(`CAP_NET_RAW` or root). Without those privileges CTest reports them as skipped;
+in CI they are run with sudo after ensuring `lo` is up.
+
 ## Usage
 
 ```cpp
