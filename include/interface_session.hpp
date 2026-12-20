@@ -1,7 +1,7 @@
 #pragma once
 
-#include "pcap_iface_mgr/packet_stats.hpp"
-#include "pcap_iface_mgr/types.hpp"
+#include "packet_stats.hpp"
+#include "types.hpp"
 
 #include <atomic>
 #include <cstdint>

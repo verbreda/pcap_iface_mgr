@@ -1,7 +1,7 @@
 #pragma once
 
-#include "pcap_iface_mgr/interface_session.hpp"
-#include "pcap_iface_mgr/types.hpp"
+#include "interface_session.hpp"
+#include "types.hpp"
 
 #include <atomic>
 #include <cstdint>

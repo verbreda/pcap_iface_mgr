@@ -1,4 +1,4 @@
-#include "pcap_iface_mgr/interface_manager.hpp"
+#include "interface_manager.hpp"
 
 #include <arpa/inet.h>
 #include <cstring>

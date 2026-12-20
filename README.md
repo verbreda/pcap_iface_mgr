@@ -26,7 +26,7 @@ ctest --test-dir build/debug --output-on-failure
 ## Usage
 
 ```cpp
-#include "pcap_iface_mgr/interface_manager.hpp"
+#include "interface_manager.hpp"
 
 pcap_iface_mgr::InterfaceManager mgr;
 // Bandwidth stats update automatically every 1000 ms using a 1000 ms window.
