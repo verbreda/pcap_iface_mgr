@@ -9,10 +9,20 @@
 
 namespace pcap_iface_mgr {
 
-// Per-interface packet counters and wire-rate statistics.
+// Per-interface packet counters plus data and wire rate statistics.
 // Modeled after babyshark's PktStats: 1 ms bins for recent windows and 10 ms
-// bins for longer windows. "Wire bytes" include Ethernet preamble/FCS/IFG
-// overhead for rate estimation.
+// bins for longer windows. "Data bytes" are the captured frame bytes;
+// "wire bytes" add Ethernet preamble/FCS/IFG overhead.
+struct DirectionStats {
+  uint64_t packets = 0;
+  uint64_t data_bytes = 0;
+  uint64_t wire_bytes = 0;
+  uint64_t data_bits_per_second = 0;
+  uint64_t wire_bits_per_second = 0;
+  uint64_t peak_data_bits_per_second = 0;
+  uint64_t peak_wire_bits_per_second = 0;
+};
+
 class PacketStats {
  public:
   PacketStats();
@@ -37,12 +47,28 @@ class PacketStats {
   uint64_t rx_oversize_packets() const;
   uint64_t rx_errors() const;
   uint64_t tx_errors() const;
+  uint64_t rx_data_bits_per_second() const;
+  uint64_t tx_data_bits_per_second() const;
+  uint64_t peak_rx_data_bits_per_second() const;
+  uint64_t peak_tx_data_bits_per_second() const;
+  uint64_t rx_wire_bits_per_second() const;
+  uint64_t tx_wire_bits_per_second() const;
+  uint64_t peak_rx_wire_bits_per_second() const;
+  uint64_t peak_tx_wire_bits_per_second() const;
+  // Backwards-compatible wire-bandwidth aliases.
   uint64_t rx_bits_per_second() const;
   uint64_t tx_bits_per_second() const;
   uint64_t peak_rx_bits_per_second() const;
   uint64_t peak_tx_bits_per_second() const;
   uint64_t age_ms() const;
 
+  // Consistent snapshots of both data and wire counters/rates for one
+  // direction under a single lock.
+  DirectionStats rx_stats() const;
+  DirectionStats tx_stats() const;
+
+  void GetRxDataMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const;
+  void GetTxDataMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const;
   void GetRxWireMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const;
   void GetTxWireMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const;
 
@@ -57,17 +83,11 @@ class PacketStats {
   };
 
   void update_time_locked(uint64_t now_us);
-  void add_locked(uint64_t* fine, uint64_t* coarse,
-      uint64_t& total_bytes, uint64_t& total_wire_bytes, uint64_t& total_packets,
-      uint32_t& fine_last_idx, uint32_t& coarse_last_idx,
-      uint64_t& fine_last_bin, uint64_t& coarse_last_bin,
-      uint64_t& last_rx_us,
-      uint32_t frame_len_bytes);
   void update_bandwidth_locked(uint32_t window_ms, const uint64_t* coarse,
       uint32_t coarse_last_idx, uint64_t& bps_last, uint64_t& bps_peak);
   Ring select_ring_locked(uint64_t window_ms, const uint64_t* fine,
       uint32_t fine_last_idx, const uint64_t* coarse, uint32_t coarse_last_idx) const;
-  void get_wire_mbps_locked(double* out_mbps, uint32_t points, uint64_t window_ms,
+  void get_mbps_locked(double* out_mbps, uint32_t points, uint64_t window_ms,
       const Ring& ring) const;
 
   static constexpr uint32_t kFineBinMs = 1;
@@ -82,6 +102,10 @@ class PacketStats {
   uint64_t rx_coarse_[kCoarseBinCount] = {};
   uint64_t tx_fine_[kFineBinCount] = {};
   uint64_t tx_coarse_[kCoarseBinCount] = {};
+  uint64_t rx_data_fine_[kFineBinCount] = {};
+  uint64_t rx_data_coarse_[kCoarseBinCount] = {};
+  uint64_t tx_data_fine_[kFineBinCount] = {};
+  uint64_t tx_data_coarse_[kCoarseBinCount] = {};
 
   uint64_t rx_fine_bin_number_ = 0;
   uint64_t rx_coarse_bin_number_ = 0;
@@ -108,10 +132,14 @@ class PacketStats {
   uint64_t rx_errors_ = 0;
   uint64_t tx_errors_ = 0;
 
-  uint64_t rx_bps_last_ = 0;
-  uint64_t rx_bps_peak_ = 0;
-  uint64_t tx_bps_last_ = 0;
-  uint64_t tx_bps_peak_ = 0;
+  uint64_t rx_data_bps_last_ = 0;
+  uint64_t rx_data_bps_peak_ = 0;
+  uint64_t rx_wire_bps_last_ = 0;
+  uint64_t rx_wire_bps_peak_ = 0;
+  uint64_t tx_data_bps_last_ = 0;
+  uint64_t tx_data_bps_peak_ = 0;
+  uint64_t tx_wire_bps_last_ = 0;
+  uint64_t tx_wire_bps_peak_ = 0;
 };
 
 } // namespace pcap_iface_mgr

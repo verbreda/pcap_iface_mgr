@@ -20,16 +20,18 @@ void clear_ring(uint64_t* values, size_t count) {
   std::memset(values, 0, count * sizeof(uint64_t));
 }
 
-void advance_bins(uint64_t* sums, uint32_t bin_count, uint32_t& last_idx,
-    uint64_t bins_advanced, uint32_t new_idx) {
+void advance_ring_pair(uint64_t* wire, uint64_t* data, uint32_t bin_count,
+    uint32_t& last_idx, uint64_t bins_advanced, uint32_t new_idx) {
   if (bins_advanced >= bin_count) {
-    clear_ring(sums, bin_count);
+    clear_ring(wire, bin_count);
+    clear_ring(data, bin_count);
     last_idx = new_idx;
     return;
   }
   for (uint64_t i = 0; i < bins_advanced; ++i) {
     last_idx = (last_idx + 1) % bin_count;
-    sums[last_idx] = 0;
+    wire[last_idx] = 0;
+    data[last_idx] = 0;
   }
 }
 
@@ -43,6 +45,10 @@ PacketStats::PacketStats(const PacketStats& other) {
   std::memcpy(rx_coarse_, other.rx_coarse_, sizeof(rx_coarse_));
   std::memcpy(tx_fine_, other.tx_fine_, sizeof(tx_fine_));
   std::memcpy(tx_coarse_, other.tx_coarse_, sizeof(tx_coarse_));
+  std::memcpy(rx_data_fine_, other.rx_data_fine_, sizeof(rx_data_fine_));
+  std::memcpy(rx_data_coarse_, other.rx_data_coarse_, sizeof(rx_data_coarse_));
+  std::memcpy(tx_data_fine_, other.tx_data_fine_, sizeof(tx_data_fine_));
+  std::memcpy(tx_data_coarse_, other.tx_data_coarse_, sizeof(tx_data_coarse_));
   rx_fine_bin_number_ = other.rx_fine_bin_number_;
   rx_coarse_bin_number_ = other.rx_coarse_bin_number_;
   tx_fine_bin_number_ = other.tx_fine_bin_number_;
@@ -64,10 +70,14 @@ PacketStats::PacketStats(const PacketStats& other) {
   rx_oversize_packets_ = other.rx_oversize_packets_;
   rx_errors_ = other.rx_errors_;
   tx_errors_ = other.tx_errors_;
-  rx_bps_last_ = other.rx_bps_last_;
-  rx_bps_peak_ = other.rx_bps_peak_;
-  tx_bps_last_ = other.tx_bps_last_;
-  tx_bps_peak_ = other.tx_bps_peak_;
+  rx_data_bps_last_ = other.rx_data_bps_last_;
+  rx_data_bps_peak_ = other.rx_data_bps_peak_;
+  rx_wire_bps_last_ = other.rx_wire_bps_last_;
+  rx_wire_bps_peak_ = other.rx_wire_bps_peak_;
+  tx_data_bps_last_ = other.tx_data_bps_last_;
+  tx_data_bps_peak_ = other.tx_data_bps_peak_;
+  tx_wire_bps_last_ = other.tx_wire_bps_last_;
+  tx_wire_bps_peak_ = other.tx_wire_bps_peak_;
 }
 
 PacketStats& PacketStats::operator=(const PacketStats& other) {
@@ -78,6 +88,10 @@ PacketStats& PacketStats::operator=(const PacketStats& other) {
   std::memcpy(rx_coarse_, other.rx_coarse_, sizeof(rx_coarse_));
   std::memcpy(tx_fine_, other.tx_fine_, sizeof(tx_fine_));
   std::memcpy(tx_coarse_, other.tx_coarse_, sizeof(tx_coarse_));
+  std::memcpy(rx_data_fine_, other.rx_data_fine_, sizeof(rx_data_fine_));
+  std::memcpy(rx_data_coarse_, other.rx_data_coarse_, sizeof(rx_data_coarse_));
+  std::memcpy(tx_data_fine_, other.tx_data_fine_, sizeof(tx_data_fine_));
+  std::memcpy(tx_data_coarse_, other.tx_data_coarse_, sizeof(tx_data_coarse_));
   rx_fine_bin_number_ = other.rx_fine_bin_number_;
   rx_coarse_bin_number_ = other.rx_coarse_bin_number_;
   tx_fine_bin_number_ = other.tx_fine_bin_number_;
@@ -99,10 +113,14 @@ PacketStats& PacketStats::operator=(const PacketStats& other) {
   rx_oversize_packets_ = other.rx_oversize_packets_;
   rx_errors_ = other.rx_errors_;
   tx_errors_ = other.tx_errors_;
-  rx_bps_last_ = other.rx_bps_last_;
-  rx_bps_peak_ = other.rx_bps_peak_;
-  tx_bps_last_ = other.tx_bps_last_;
-  tx_bps_peak_ = other.tx_bps_peak_;
+  rx_data_bps_last_ = other.rx_data_bps_last_;
+  rx_data_bps_peak_ = other.rx_data_bps_peak_;
+  rx_wire_bps_last_ = other.rx_wire_bps_last_;
+  rx_wire_bps_peak_ = other.rx_wire_bps_peak_;
+  tx_data_bps_last_ = other.tx_data_bps_last_;
+  tx_data_bps_peak_ = other.tx_data_bps_peak_;
+  tx_wire_bps_last_ = other.tx_wire_bps_last_;
+  tx_wire_bps_peak_ = other.tx_wire_bps_peak_;
   return *this;
 }
 
@@ -116,6 +134,10 @@ void PacketStats::Clear() {
   clear_ring(rx_coarse_, kCoarseBinCount);
   clear_ring(tx_fine_, kFineBinCount);
   clear_ring(tx_coarse_, kCoarseBinCount);
+  clear_ring(rx_data_fine_, kFineBinCount);
+  clear_ring(rx_data_coarse_, kCoarseBinCount);
+  clear_ring(tx_data_fine_, kFineBinCount);
+  clear_ring(tx_data_coarse_, kCoarseBinCount);
 
   const uint64_t us = now_us();
   const uint64_t ms = us / 1000;
@@ -142,10 +164,14 @@ void PacketStats::Clear() {
   rx_oversize_packets_ = 0;
   rx_errors_ = 0;
   tx_errors_ = 0;
-  rx_bps_last_ = 0;
-  rx_bps_peak_ = 0;
-  tx_bps_last_ = 0;
-  tx_bps_peak_ = 0;
+  rx_data_bps_last_ = 0;
+  rx_data_bps_peak_ = 0;
+  rx_wire_bps_last_ = 0;
+  rx_wire_bps_peak_ = 0;
+  tx_data_bps_last_ = 0;
+  tx_data_bps_peak_ = 0;
+  tx_wire_bps_last_ = 0;
+  tx_wire_bps_peak_ = 0;
 }
 
 void PacketStats::update_time_locked(uint64_t now_us_value) {
@@ -153,18 +179,18 @@ void PacketStats::update_time_locked(uint64_t now_us_value) {
   if (ms > last_update_ms_) {
     const uint64_t rx_fine_bin = ms / kFineBinMs;
     const uint64_t rx_coarse_bin = ms / kCoarseBinMs;
-    advance_bins(rx_fine_, kFineBinCount, rx_fine_last_idx_,
+    advance_ring_pair(rx_fine_, rx_data_fine_, kFineBinCount, rx_fine_last_idx_,
         rx_fine_bin - rx_fine_bin_number_, static_cast<uint32_t>(rx_fine_bin % kFineBinCount));
     rx_fine_bin_number_ = rx_fine_bin;
-    advance_bins(rx_coarse_, kCoarseBinCount, rx_coarse_last_idx_,
+    advance_ring_pair(rx_coarse_, rx_data_coarse_, kCoarseBinCount, rx_coarse_last_idx_,
         rx_coarse_bin - rx_coarse_bin_number_, static_cast<uint32_t>(rx_coarse_bin % kCoarseBinCount));
     rx_coarse_bin_number_ = rx_coarse_bin;
 
     // TX uses same clock bins; keep in sync.
-    advance_bins(tx_fine_, kFineBinCount, tx_fine_last_idx_,
+    advance_ring_pair(tx_fine_, tx_data_fine_, kFineBinCount, tx_fine_last_idx_,
         rx_fine_bin - tx_fine_bin_number_, static_cast<uint32_t>(rx_fine_bin % kFineBinCount));
     tx_fine_bin_number_ = rx_fine_bin;
-    advance_bins(tx_coarse_, kCoarseBinCount, tx_coarse_last_idx_,
+    advance_ring_pair(tx_coarse_, tx_data_coarse_, kCoarseBinCount, tx_coarse_last_idx_,
         rx_coarse_bin - tx_coarse_bin_number_, static_cast<uint32_t>(rx_coarse_bin % kCoarseBinCount));
     tx_coarse_bin_number_ = rx_coarse_bin;
 
@@ -182,6 +208,8 @@ void PacketStats::AddRxPacket(uint32_t frame_len_bytes) {
   const uint32_t wire = WireBytesFromFrame(frame_len_bytes);
   rx_fine_[rx_fine_last_idx_] += wire;
   rx_coarse_[rx_coarse_last_idx_] += wire;
+  rx_data_fine_[rx_fine_last_idx_] += frame_len_bytes;
+  rx_data_coarse_[rx_coarse_last_idx_] += frame_len_bytes;
   total_rx_bytes_ += frame_len_bytes;
   total_rx_wire_bytes_ += wire;
   total_rx_packets_++;
@@ -195,6 +223,8 @@ void PacketStats::AddTxPacket(uint32_t frame_len_bytes) {
   const uint32_t wire = WireBytesFromFrame(frame_len_bytes);
   tx_fine_[tx_fine_last_idx_] += wire;
   tx_coarse_[tx_coarse_last_idx_] += wire;
+  tx_data_fine_[tx_fine_last_idx_] += frame_len_bytes;
+  tx_data_coarse_[tx_coarse_last_idx_] += frame_len_bytes;
   total_tx_bytes_ += frame_len_bytes;
   total_tx_wire_bytes_ += wire;
   total_tx_packets_++;
@@ -237,8 +267,14 @@ void PacketStats::UpdateBandwidth(uint32_t window_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
   const uint64_t us = now_us();
   update_time_locked(us);
-  update_bandwidth_locked(window_ms, rx_coarse_, rx_coarse_last_idx_, rx_bps_last_, rx_bps_peak_);
-  update_bandwidth_locked(window_ms, tx_coarse_, tx_coarse_last_idx_, tx_bps_last_, tx_bps_peak_);
+  update_bandwidth_locked(window_ms, rx_coarse_, rx_coarse_last_idx_,
+      rx_wire_bps_last_, rx_wire_bps_peak_);
+  update_bandwidth_locked(window_ms, rx_data_coarse_, rx_coarse_last_idx_,
+      rx_data_bps_last_, rx_data_bps_peak_);
+  update_bandwidth_locked(window_ms, tx_coarse_, tx_coarse_last_idx_,
+      tx_wire_bps_last_, tx_wire_bps_peak_);
+  update_bandwidth_locked(window_ms, tx_data_coarse_, tx_coarse_last_idx_,
+      tx_data_bps_last_, tx_data_bps_peak_);
 }
 
 PacketStats::Ring PacketStats::select_ring_locked(uint64_t window_ms,
@@ -260,7 +296,7 @@ PacketStats::Ring PacketStats::select_ring_locked(uint64_t window_ms,
   return ring;
 }
 
-void PacketStats::get_wire_mbps_locked(double* out_mbps, uint32_t points,
+void PacketStats::get_mbps_locked(double* out_mbps, uint32_t points,
     uint64_t window_ms, const Ring& ring) const {
   if (out_mbps == nullptr || points == 0 || window_ms == 0) return;
   for (uint32_t i = 0; i < points; ++i) out_mbps[i] = 0.0;
@@ -294,16 +330,30 @@ void PacketStats::get_wire_mbps_locked(double* out_mbps, uint32_t points,
   }
 }
 
+void PacketStats::GetRxDataMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const Ring ring = select_ring_locked(window_ms, rx_data_fine_, rx_fine_last_idx_,
+      rx_data_coarse_, rx_coarse_last_idx_);
+  get_mbps_locked(out_mbps, points, window_ms, ring);
+}
+
+void PacketStats::GetTxDataMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const Ring ring = select_ring_locked(window_ms, tx_data_fine_, tx_fine_last_idx_,
+      tx_data_coarse_, tx_coarse_last_idx_);
+  get_mbps_locked(out_mbps, points, window_ms, ring);
+}
+
 void PacketStats::GetRxWireMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const {
   std::lock_guard<std::mutex> lock(mutex_);
   const Ring ring = select_ring_locked(window_ms, rx_fine_, rx_fine_last_idx_, rx_coarse_, rx_coarse_last_idx_);
-  get_wire_mbps_locked(out_mbps, points, window_ms, ring);
+  get_mbps_locked(out_mbps, points, window_ms, ring);
 }
 
 void PacketStats::GetTxWireMbps(double* out_mbps, uint32_t points, uint64_t window_ms) const {
   std::lock_guard<std::mutex> lock(mutex_);
   const Ring ring = select_ring_locked(window_ms, tx_fine_, tx_fine_last_idx_, tx_coarse_, tx_coarse_last_idx_);
-  get_wire_mbps_locked(out_mbps, points, window_ms, ring);
+  get_mbps_locked(out_mbps, points, window_ms, ring);
 }
 
 uint64_t PacketStats::total_rx_packets() const { std::lock_guard<std::mutex> lock(mutex_); return total_rx_packets_; }
@@ -315,10 +365,44 @@ uint64_t PacketStats::total_tx_wire_bytes() const { std::lock_guard<std::mutex> 
 uint64_t PacketStats::rx_oversize_packets() const { std::lock_guard<std::mutex> lock(mutex_); return rx_oversize_packets_; }
 uint64_t PacketStats::rx_errors() const { std::lock_guard<std::mutex> lock(mutex_); return rx_errors_; }
 uint64_t PacketStats::tx_errors() const { std::lock_guard<std::mutex> lock(mutex_); return tx_errors_; }
-uint64_t PacketStats::rx_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return rx_bps_last_; }
-uint64_t PacketStats::tx_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return tx_bps_last_; }
-uint64_t PacketStats::peak_rx_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return rx_bps_peak_; }
-uint64_t PacketStats::peak_tx_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return tx_bps_peak_; }
+uint64_t PacketStats::rx_data_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return rx_data_bps_last_; }
+uint64_t PacketStats::tx_data_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return tx_data_bps_last_; }
+uint64_t PacketStats::peak_rx_data_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return rx_data_bps_peak_; }
+uint64_t PacketStats::peak_tx_data_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return tx_data_bps_peak_; }
+uint64_t PacketStats::rx_wire_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return rx_wire_bps_last_; }
+uint64_t PacketStats::tx_wire_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return tx_wire_bps_last_; }
+uint64_t PacketStats::peak_rx_wire_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return rx_wire_bps_peak_; }
+uint64_t PacketStats::peak_tx_wire_bits_per_second() const { std::lock_guard<std::mutex> lock(mutex_); return tx_wire_bps_peak_; }
+uint64_t PacketStats::rx_bits_per_second() const { return rx_wire_bits_per_second(); }
+uint64_t PacketStats::tx_bits_per_second() const { return tx_wire_bits_per_second(); }
+uint64_t PacketStats::peak_rx_bits_per_second() const { return peak_rx_wire_bits_per_second(); }
+uint64_t PacketStats::peak_tx_bits_per_second() const { return peak_tx_wire_bits_per_second(); }
 uint64_t PacketStats::age_ms() const { std::lock_guard<std::mutex> lock(mutex_); return age_us_ / 1000; }
+
+DirectionStats PacketStats::rx_stats() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  DirectionStats stats;
+  stats.packets = total_rx_packets_;
+  stats.data_bytes = total_rx_bytes_;
+  stats.wire_bytes = total_rx_wire_bytes_;
+  stats.data_bits_per_second = rx_data_bps_last_;
+  stats.wire_bits_per_second = rx_wire_bps_last_;
+  stats.peak_data_bits_per_second = rx_data_bps_peak_;
+  stats.peak_wire_bits_per_second = rx_wire_bps_peak_;
+  return stats;
+}
+
+DirectionStats PacketStats::tx_stats() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  DirectionStats stats;
+  stats.packets = total_tx_packets_;
+  stats.data_bytes = total_tx_bytes_;
+  stats.wire_bytes = total_tx_wire_bytes_;
+  stats.data_bits_per_second = tx_data_bps_last_;
+  stats.wire_bits_per_second = tx_wire_bps_last_;
+  stats.peak_data_bits_per_second = tx_data_bps_peak_;
+  stats.peak_wire_bits_per_second = tx_wire_bps_peak_;
+  return stats;
+}
 
 } // namespace pcap_iface_mgr

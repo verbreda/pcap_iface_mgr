@@ -10,8 +10,6 @@ Active / near-term
       false, its worker exits but transmit_active() currently remains true
       until stop_transmit() is called. Consider auto-deactivating when all
       workers finish, and add a regression test.
-- [ ] Expose data-only bandwidth counters if applications need rates without
-      the 24-byte wire overhead; PacketStats currently exposes wire bandwidth.
 - [ ] Add optional logging/event callbacks for capture oversize/drop events,
       pcap errors, and injection failures.
 - [ ] Revisit packet length semantics: with snaplen=2048, libpcap truncates

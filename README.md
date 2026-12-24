@@ -160,8 +160,16 @@ Every `InterfaceSession` owns a `PacketStats` object accessible via `session->st
 - Cumulative RX/TX packet and data-byte counts
 - Cumulative wire-byte counts (adds the 24-byte Ethernet preamble/FCS/IFG overhead per frame)
 - Oversize capture-record, RX error, and TX error counts
-- RX/TX wire bandwidth in bits per second and peak wire bandwidth
-- Historical wire-Mbps series via `GetRxWireMbps()` / `GetTxWireMbps()`
+- RX/TX data and wire bandwidth in bits per second, including peak values:
+  `rx_data_bits_per_second()`, `rx_wire_bits_per_second()`,
+  `tx_data_bits_per_second()`, `tx_wire_bits_per_second()`, and the
+  corresponding `peak_*` accessors (the legacy `rx_bits_per_second()` and
+  `tx_bits_per_second()` accessors remain wire-bandwidth aliases)
+- Consistent per-direction data+wire snapshots via `rx_stats()` / `tx_stats()`,
+  returning a `DirectionStats` with packets, data/wire bytes, data/wire
+  bandwidth, and peak bandwidth
+- Historical data- and wire-Mbps series via `GetRxDataMbps()` / `GetTxDataMbps()`
+  and `GetRxWireMbps()` / `GetTxWireMbps()`
 
 `InterfaceManager` automatically updates bandwidth windows in the background. `update_stats()`
 can trigger a manual update; `start_stats_updates(period_ms, window_ms)` reconfigures the background
