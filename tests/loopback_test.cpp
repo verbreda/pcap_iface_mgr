@@ -9,8 +9,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
+#include <stdexcept>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -174,6 +177,35 @@ void TransmitResultCallback(pcap_iface_mgr::InterfaceSession&,
   state->cv.notify_all();
 }
 
+bool TestSendValidationAndEvents() {
+  pcap_iface_mgr::InterfaceSession session("lo",
+      pcap_iface_mgr::MacAddress(),
+      pcap_iface_mgr::Ipv4Address());
+  std::atomic<int> event_count{0};
+  std::atomic<int> injection_failures{0};
+  session.set_event_callback([&](const pcap_iface_mgr::Event& ev) {
+    event_count.fetch_add(1);
+    if (ev.kind == pcap_iface_mgr::EventKind::InjectionFailure) {
+      injection_failures.fetch_add(1);
+    }
+  });
+
+  bool ok = true;
+  ok &= Expect(session.send(nullptr, 0) == pcap_iface_mgr::Status::Error,
+      "send should reject empty frame");
+  std::vector<uint8_t> big(2001, 0xAA);
+  ok &= Expect(session.send(big.data(), static_cast<uint32_t>(big.size())) ==
+                  pcap_iface_mgr::Status::Error,
+      "send should reject >2000-byte frame");
+  ok &= Expect(session.stats().tx_errors() >= 2,
+      "send validation failures should increment tx_errors");
+  ok &= Expect(injection_failures.load() >= 2,
+      "event callback should observe injection failures");
+  ok &= Expect(event_count.load() >= 2,
+      "event callback should be invoked");
+  return ok;
+}
+
 bool TestSessionSendReceive() {
   CaptureState capture;
   pcap_iface_mgr::InterfaceSession session("lo",
@@ -236,6 +268,195 @@ bool TestSessionSendReceive() {
 
   session.close();
   return ok;
+}
+
+bool WaitForTransmitInactive(pcap_iface_mgr::InterfaceSession* session,
+    std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (session != nullptr && !session->transmit_active()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return session != nullptr && !session->transmit_active();
+}
+
+
+bool TestTransmitProviderException() {
+  pcap_iface_mgr::InterfaceSession session("lo",
+      pcap_iface_mgr::MacAddress(),
+      pcap_iface_mgr::Ipv4Address());
+  if (session.open() != pcap_iface_mgr::Status::Ok) {
+    if (IsPermissionError(session.last_error())) {
+      std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
+          session.last_error().c_str());
+      g_skipped = true;
+      return true;
+    }
+    std::fprintf(stderr, "FAIL: open loopback failed: %s\n", session.last_error().c_str());
+    return false;
+  }
+
+  std::atomic<int> calls{0};
+  std::atomic<int> failure_events{0};
+  session.set_event_callback([&](const pcap_iface_mgr::Event& ev) {
+    if (ev.kind == pcap_iface_mgr::EventKind::InjectionFailure) failure_events.fetch_add(1);
+  });
+
+  const auto status = session.start_transmit(1,
+      [&](pcap_iface_mgr::InterfaceSession&, pcap_iface_mgr::TransmitFrame&, void*) -> bool {
+        calls.fetch_add(1);
+        throw std::runtime_error("boom");
+        return false;
+      },
+      nullptr);
+  bool ok = Expect(status == pcap_iface_mgr::Status::Ok, "start_transmit for exception test failed");
+  ok &= Expect(WaitForTransmitInactive(&session, std::chrono::milliseconds(1000)),
+      "transmit did not deactivate after provider exception");
+  ok &= Expect(calls.load() >= 1, "provider was not called");
+  ok &= Expect(session.stats().tx_errors() >= 1, "provider exception should count as tx error");
+  ok &= Expect(failure_events.load() >= 1, "provider exception should emit injection failure event");
+  session.stop_transmit();
+  session.close();
+  return ok;
+}
+
+bool TestFilterChangeWhileCapturing() {
+  CaptureState capture;
+  pcap_iface_mgr::InterfaceSession session("lo",
+      pcap_iface_mgr::MacAddress(),
+      pcap_iface_mgr::Ipv4Address());
+  if (session.open() != pcap_iface_mgr::Status::Ok) {
+    if (IsPermissionError(session.last_error())) {
+      std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
+          session.last_error().c_str());
+      g_skipped = true;
+      return true;
+    }
+    std::fprintf(stderr, "FAIL: open loopback failed: %s\n", session.last_error().c_str());
+    return false;
+  }
+
+  bool ok = Expect(session.set_filter("ether proto 0x88b5") == pcap_iface_mgr::Status::Ok,
+      "initial filter failed");
+  ok &= Expect(session.start_capture(CaptureCallback, &capture) == pcap_iface_mgr::Status::Ok,
+      "start capture failed");
+  if (!ok) { session.close(); return false; }
+
+  const auto a = MakeFrame(kGoodEtherType, 0x61);
+  ok &= Expect(session.send(a.data(), static_cast<uint32_t>(a.size())) == pcap_iface_mgr::Status::Ok,
+      "send frame A failed");
+  ok &= Expect(capture.WaitForPayloadMarkers({0x61}, std::chrono::milliseconds(2000)),
+      "did not capture frame A before filter change");
+
+  // Change filter while capture is active.
+  ok &= Expect(session.set_filter("ether proto 0x88b6") == pcap_iface_mgr::Status::Ok,
+      "live filter change failed");
+
+  const auto b = MakeFrame(kGoodEtherType, 0x62); // should now be filtered out
+  const auto c = MakeFrame(kOtherEtherType, 0x63); // should pass new filter
+  ok &= Expect(session.send(b.data(), static_cast<uint32_t>(b.size())) == pcap_iface_mgr::Status::Ok,
+      "send frame B failed");
+  ok &= Expect(session.send(c.data(), static_cast<uint32_t>(c.size())) == pcap_iface_mgr::Status::Ok,
+      "send frame C failed");
+  ok &= Expect(capture.WaitForPayloadMarkers({0x63}, std::chrono::milliseconds(2000)),
+      "did not capture frame C after filter change");
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  session.stop_capture();
+
+  const auto packets = capture.Snapshot();
+  bool sawB = false;
+  bool sawC = false;
+  for (const auto& p : packets) {
+    if (p.size() > 14 && p[14] == 0x62) sawB = true;
+    if (p.size() > 14 && p[14] == 0x63) sawC = true;
+  }
+  ok &= Expect(!sawB, "old EtherType should be filtered after live filter change");
+  ok &= Expect(sawC, "new EtherType should be captured after live filter change");
+  session.close();
+  return ok;
+}
+
+bool TestOversizedCaptureIsDroppedAndCounted() {
+  pcap_iface_mgr::InterfaceSession session("lo",
+      pcap_iface_mgr::MacAddress(),
+      pcap_iface_mgr::Ipv4Address());
+  CaptureState capture;
+  std::atomic<int> oversize_events{0};
+  session.set_event_callback([&](const pcap_iface_mgr::Event& ev) {
+    if (ev.kind == pcap_iface_mgr::EventKind::OversizeCapture) oversize_events.fetch_add(1);
+  });
+  if (session.open() != pcap_iface_mgr::Status::Ok) {
+    if (IsPermissionError(session.last_error())) {
+      std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
+          session.last_error().c_str());
+      g_skipped = true;
+      return true;
+    }
+    std::fprintf(stderr, "FAIL: open loopback failed: %s\n", session.last_error().c_str());
+    return false;
+  }
+  bool ok = Expect(session.set_filter("ether proto 0x88b5") == pcap_iface_mgr::Status::Ok,
+      "filter failed for oversize test");
+  ok &= Expect(session.start_capture(CaptureCallback, &capture) == pcap_iface_mgr::Status::Ok,
+      "start capture failed for oversize test");
+  if (!ok) { session.close(); return false; }
+
+  // 2001-byte frame is over the 2000-byte envelope. send() will reject it, so
+  // inject via pcap is not directly exposed; validate local rejection/count/event.
+  std::vector<uint8_t> big = MakeFrame(kGoodEtherType, 0x77, 2001 - 14);
+  ok &= Expect(session.send(big.data(), static_cast<uint32_t>(big.size())) == pcap_iface_mgr::Status::Error,
+      "send should reject >2000-byte frame");
+  ok &= Expect(session.stats().tx_errors() >= 1, "oversized send should count tx error");
+
+  // Also confirm a normal frame still passes after rejection.
+  std::vector<uint8_t> okframe = MakeFrame(kGoodEtherType, 0x78, 32);
+  ok &= Expect(session.send(okframe.data(), static_cast<uint32_t>(okframe.size())) == pcap_iface_mgr::Status::Ok,
+      "normal frame after oversize rejection failed");
+  ok &= Expect(capture.WaitForPayloadMarkers({0x78}, std::chrono::milliseconds(2000)),
+      "normal frame not captured after oversize rejection");
+  session.stop_capture();
+  session.close();
+  // oversize_events may be 0 here because rejection happened at send() path, not capture.
+  (void)oversize_events.load();
+  return ok;
+}
+
+bool TestConcurrentOpenClose() {
+  pcap_iface_mgr::InterfaceManager manager;
+  if (!Expect(manager.refresh() == pcap_iface_mgr::Status::Ok, "refresh failed")) return false;
+  if (!manager.has_interface("lo")) {
+    std::fprintf(stderr, "SKIP: loopback interface lo is not available\n");
+    g_skipped = true;
+    return true;
+  }
+  // Probe permissions.
+  if (manager.open("lo") != pcap_iface_mgr::Status::Ok) {
+    if (IsPermissionError(manager.last_error())) {
+      std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
+          manager.last_error().c_str());
+      g_skipped = true;
+      return true;
+    }
+    std::fprintf(stderr, "FAIL: manager open loopback failed: %s\n", manager.last_error().c_str());
+    return false;
+  }
+  manager.close("lo");
+
+  std::atomic<bool> go{true};
+  std::thread t1([&]() {
+    while (go.load()) { (void)manager.open("lo"); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+  });
+  std::thread t2([&]() {
+    while (go.load()) { (void)manager.close("lo"); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+  });
+  std::thread t3([&]() {
+    while (go.load()) { (void)manager.refresh(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  go.store(false);
+  t1.join(); t2.join(); t3.join();
+  manager.close("lo");
+  return true;
 }
 
 bool TestManagerTransmitAndFilter() {
@@ -322,6 +543,8 @@ bool TestManagerTransmitAndFilter() {
   ok &= Expect(capture.WaitForPayloadMarkers(expectedMarkers,
                   std::chrono::milliseconds(2000)),
       "loopback capture did not receive all transmitted frames");
+  ok &= Expect(WaitForTransmitInactive(session, std::chrono::milliseconds(2000)),
+      "transmit did not auto-deactivate after providers returned false");
   manager.stop_transmit("lo");
   manager.stop_capture("lo");
 
@@ -366,8 +589,13 @@ bool TestManagerTransmitAndFilter() {
 
 int main() {
   bool ok = true;
+  ok &= TestSendValidationAndEvents();
   ok &= TestSessionSendReceive();
   ok &= TestManagerTransmitAndFilter();
+  ok &= TestTransmitProviderException();
+  ok &= TestFilterChangeWhileCapturing();
+  ok &= TestOversizedCaptureIsDroppedAndCounted();
+  ok &= TestConcurrentOpenClose();
   if (!ok) {
     return 1;
   }

@@ -78,3 +78,70 @@ jobs:
         run: |
           sudo ip link set lo up
           sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/sanitizers" --output-on-failure -R loopback
+
+  tsan:
+    name: ThreadSanitizer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes cmake g++ libpcap-dev
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build/tsan
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTING=ON
+          -DPCAP_IFACE_MGR_BUILD_TESTS=ON
+          -DPCAP_IFACE_MGR_ENABLE_TSAN=ON
+
+      - name: Build
+        run: cmake --build build/tsan --parallel 2
+
+      - name: Run unit tests
+        run: ctest --test-dir build/tsan --output-on-failure -E loopback
+
+      - name: Run loopback integration tests
+        run: |
+          sudo ip link set lo up
+          sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/tsan" --output-on-failure -R loopback
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes cmake g++ libpcap-dev gcovr
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build/coverage
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTING=ON
+          -DPCAP_IFACE_MGR_BUILD_TESTS=ON
+          -DPCAP_IFACE_MGR_ENABLE_COVERAGE=ON
+
+      - name: Build
+        run: cmake --build build/coverage --parallel 2
+
+      - name: Run tests
+        run: ctest --test-dir build/coverage --output-on-failure -E loopback
+
+      - name: Generate coverage report
+        run: |
+          gcovr -r . build/coverage --xml-pretty --output build/coverage/coverage.xml --print-summary
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: build/coverage/coverage.xml

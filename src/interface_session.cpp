@@ -83,6 +83,30 @@ std::string InterfaceSession::last_error() const {
   return last_error_;
 }
 
+void InterfaceSession::set_event_callback(EventCallback callback) {
+  std::lock_guard<std::mutex> lock(event_mutex_);
+  event_callback_ = std::move(callback);
+}
+
+void InterfaceSession::emit_event(EventKind kind, const std::string& message, uint64_t value) {
+  EventCallback callback;
+  {
+    std::lock_guard<std::mutex> lock(event_mutex_);
+    callback = event_callback_;
+  }
+  if (!callback) return;
+  Event event;
+  event.kind = kind;
+  event.interface = name_;
+  event.message = message;
+  event.value = value;
+  try {
+    callback(event);
+  } catch (...) {
+    // Never let user callback exceptions break capture/transmit threads.
+  }
+}
+
 MacAddress InterfaceSession::mac() const {
   std::lock_guard<std::mutex> lock(state_mutex_);
   return mac_;
@@ -132,10 +156,31 @@ Status InterfaceSession::open() {
   pcap_set_promisc(pcap, 1);
   pcap_set_immediate_mode(pcap, 1);
 
-  if (pcap_activate(pcap) < 0) {
-    set_error(std::string("pcap_activate failed for ") + name_ + ": " + pcap_geterr(pcap));
+  int activate_rc = pcap_activate(pcap);
+  if (activate_rc < 0) {
+    // Some devices (notably loopback or restricted interfaces) reject
+    // promiscuous mode. Retry once without promiscuous mode.
+    const std::string first_err = pcap_geterr(pcap) ? pcap_geterr(pcap) : "";
     pcap_close(pcap);
-    return Status::Error;
+
+    pcap_errbuf_[0] = '\0';
+    pcap = pcap_create(name_.c_str(), pcap_errbuf_);
+    if (pcap == nullptr) {
+      set_error(std::string("pcap_create failed for ") + name_ + ": " + pcap_errbuf_);
+      return Status::Error;
+    }
+    pcap_set_snaplen(pcap, static_cast<int>(kMaxCaptureBytes));
+    pcap_set_promisc(pcap, 0);
+    pcap_set_immediate_mode(pcap, 1);
+    activate_rc = pcap_activate(pcap);
+    if (activate_rc < 0) {
+      set_error(std::string("pcap_activate failed for ") + name_ + ": " + pcap_geterr(pcap) +
+          (first_err.empty() ? "" : (" (promiscuous retry after: " + first_err + ")")));
+      pcap_close(pcap);
+      return Status::Error;
+    }
+    emit_event(EventKind::CaptureError,
+        "promiscuous mode rejected; opened without promiscuous mode");
   }
 
   pcap_ = pcap;
@@ -184,6 +229,23 @@ Status InterfaceSession::close() {
   return Status::Ok;
 }
 
+void InterfaceSession::mark_interface_removed(const std::string& reason) {
+  std::lock_guard<std::mutex> lifecycle(state_mutex_);
+  stop_capture_locked();
+  stop_transmit_locked();
+  {
+    std::lock_guard<std::mutex> lock(pcap_mutex_);
+    if (pcap_ != nullptr) {
+      pcap_close(pcap_);
+      pcap_ = nullptr;
+    }
+  }
+  restore_rx_offloads();
+  const std::string msg = "interface removed: " + name_ + (reason.empty() ? "" : (" (" + reason + ")"));
+  set_error(msg);
+  emit_event(EventKind::CaptureError, msg);
+}
+
 Status InterfaceSession::set_filter(const std::string& filter_expression) {
   // Compile against a dead Ethernet handle so filter can be validated even
   // before open. The live handle is also updated when open.
@@ -228,15 +290,23 @@ uint32_t InterfaceSession::recv_one(uint8_t* buffer, struct timeval* ts) {
   if (rc != 1 || header == nullptr || data == nullptr) {
     if (rc == -1) {
       stats_.AddRxError();
-      set_error(std::string("pcap_next_ex error on ") + name_ + ": " + pcap_geterr(pcap_));
+      const std::string msg = std::string("pcap_next_ex error on ") + name_ + ": " + pcap_geterr(pcap_);
+      set_error(msg);
+      emit_event(EventKind::CaptureError, msg);
     }
     return 0;
   }
 
-  // We requested snaplen=kMaxCaptureBytes. If capture length exceeds our
-  // buffer limit, count and drop. (Should not happen with matching snaplen.)
-  if (header->caplen > kMaxCaptureBytes) {
+  // Discard and count any packet larger than the supported envelope size.
+  // With snaplen=kMaxCaptureBytes, caplen should not exceed this, but enforce
+  // the policy explicitly.
+  if (header->caplen > kMaxCaptureBytes || header->len > kMaxCaptureBytes) {
     stats_.AddOversizePacket();
+    emit_event(EventKind::OversizeCapture,
+        "dropped oversized captured packet (caplen=" +
+            std::to_string(header->caplen) + ", len=" +
+            std::to_string(header->len) + ")",
+        static_cast<uint32_t>(header->caplen));
     return 0;
   }
 
@@ -261,9 +331,21 @@ void InterfaceSession::capture_thread_main() {
         packet.data = buffer;
         packet.length = len;
         packet.timestamp = ts;
-        capture_callback_(*this, packet, capture_user_);
+        try {
+          capture_callback_(*this, packet, capture_user_);
+        } catch (...) {
+          // Never let callback exceptions kill the capture thread.
+        }
       }
     } else {
+      // If the interface/pcap handle is gone or capture was stopped, exit.
+      {
+        std::lock_guard<std::mutex> lock(pcap_mutex_);
+        if (pcap_ == nullptr) {
+          break;
+        }
+      }
+      // On persistent read errors, recv_one() records/emits; avoid a hot loop.
       int fd = -1;
       {
         std::lock_guard<std::mutex> lock(pcap_mutex_);
@@ -281,6 +363,7 @@ void InterfaceSession::capture_thread_main() {
       }
     }
   }
+  capture_active_.store(false);
 }
 
 Status InterfaceSession::start_capture(CaptureCallback callback, void* user) {
@@ -335,6 +418,7 @@ void InterfaceSession::stop_capture_locked() {
 }
 
 void InterfaceSession::transmit_thread_main() {
+  active_transmit_workers_.fetch_add(1);
   while (transmit_active_.load()) {
     TransmitFrame frame;
     bool has_frame = false;
@@ -342,7 +426,9 @@ void InterfaceSession::transmit_thread_main() {
       has_frame = transmit_provider_ && transmit_provider_(*this, frame, transmit_user_);
     } catch (...) {
       stats_.AddTxError();
-      set_error("transmit provider threw an exception on " + name_);
+      const std::string msg = "transmit provider threw an exception on " + name_;
+      set_error(msg);
+      emit_event(EventKind::InjectionFailure, msg);
       break;
     }
 
@@ -354,11 +440,15 @@ void InterfaceSession::transmit_thread_main() {
     if (!frame.bytes.empty()) {
       injected = (send(frame.bytes.data(), static_cast<uint32_t>(frame.bytes.size())) == Status::Ok);
       if (transmit_result_callback_) {
-        transmit_result_callback_(*this,
-            frame.bytes.data(),
-            static_cast<uint32_t>(frame.bytes.size()),
-            injected,
-            transmit_user_);
+        try {
+          transmit_result_callback_(*this,
+              frame.bytes.data(),
+              static_cast<uint32_t>(frame.bytes.size()),
+              injected,
+              transmit_user_);
+        } catch (...) {
+          // Ignore callback exceptions to keep worker alive.
+        }
       }
       if (!injected) {
         // Avoid hot-looping on a persistent send failure.
@@ -371,6 +461,12 @@ void InterfaceSession::transmit_thread_main() {
     if (frame.period_us > 0) {
       ::usleep(frame.period_us);
     }
+  }
+
+  const uint32_t remaining = active_transmit_workers_.fetch_sub(1) - 1;
+  if (remaining == 0) {
+    // Last worker out: mark transmit inactive. Do not join threads here.
+    transmit_active_.store(false);
   }
 }
 
@@ -410,6 +506,7 @@ Status InterfaceSession::start_transmit(uint32_t thread_count,
   transmit_user_ = user;
   transmit_thread_count_ = thread_count;
   transmit_threads_.resize(thread_count);
+  active_transmit_workers_.store(0);
   transmit_active_.store(true);
 
   for (uint32_t i = 0; i < thread_count; ++i) {
@@ -449,31 +546,41 @@ void InterfaceSession::stop_transmit_locked() {
   transmit_result_callback_ = nullptr;
   transmit_user_ = nullptr;
   transmit_thread_count_ = 0;
+  active_transmit_workers_.store(0);
 }
 
 Status InterfaceSession::send(const uint8_t* data, uint32_t length) {
   if (data == nullptr || length == 0) {
-    set_error("send requires a non-empty frame");
+    const std::string msg = "send requires a non-empty frame";
+    set_error(msg);
     stats_.AddTxError();
+    emit_event(EventKind::InjectionFailure, msg, length);
     return Status::Error;
   }
   if (length > kMaxCaptureBytes) {
-    set_error("send frame exceeds max size");
+    const std::string msg = "send frame exceeds max size (" + std::to_string(length) +
+        " > " + std::to_string(kMaxCaptureBytes) + ")";
+    set_error(msg);
     stats_.AddTxError();
+    emit_event(EventKind::InjectionFailure, msg, length);
     return Status::Error;
   }
 
   std::lock_guard<std::mutex> lock(pcap_mutex_);
   if (pcap_ == nullptr) {
-    set_error("cannot send on closed interface " + name_);
+    const std::string msg = "cannot send on closed interface " + name_;
+    set_error(msg);
     stats_.AddTxError();
+    emit_event(EventKind::InjectionFailure, msg, length);
     return Status::Error;
   }
 
   const int rc = pcap_inject(pcap_, data, length);
   if (rc != static_cast<int>(length)) {
-    set_error(std::string("pcap_inject failed on ") + name_ + ": " + pcap_geterr(pcap_));
+    const std::string msg = std::string("pcap_inject failed on ") + name_ + ": " + pcap_geterr(pcap_);
+    set_error(msg);
     stats_.AddTxError();
+    emit_event(EventKind::InjectionFailure, msg, length);
     return Status::Error;
   }
 

@@ -134,9 +134,9 @@ Status InterfaceManager::refresh() {
     last_error_.clear();
   }
 
-  // Close removed sessions outside manager lock (joins threads).
+  // Close/mark removed sessions outside manager lock (joins threads).
   for (auto& session : removed) {
-    session->close();
+    session->mark_interface_removed("no longer present during refresh");
   }
 
   return Status::Ok;

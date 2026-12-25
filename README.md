@@ -9,6 +9,7 @@ parsing, protocol construction, and application policy out of the library.
 
 Additional documentation and guides are available in the
 [GitHub wiki](https://github.com/verbreda/pcap_iface_mgr/wiki).
+Keep the README and wiki in sync when the public API or behavior changes.
 
 ## Features
 
@@ -18,9 +19,10 @@ Additional documentation and guides are available in the
 - Direct raw-frame injection via `InterfaceSession::send()`.
 - Per-interface RX/TX counters, error counters, oversize counters, and bandwidth statistics (`PacketStats`).
 - Automatic background bandwidth updates (1000 ms period, 1000 ms window by default; configurable and stoppable).
-- Capture configured with `snaplen=2048`, promiscuous mode, immediate mode, nonblocking receive loop.
+- Capture configured with `snaplen=2000`, promiscuous mode, immediate mode, nonblocking receive loop.
 - Best-effort GRO/LRO disable while an interface is open (restored on close when disabled by the library).
 - BPF capture filter validation before an interface is opened, with live filter updates while open.
+- Optional event callback for oversize/drop, capture, and injection-failure notifications.
 
 ## Requirements
 
@@ -29,6 +31,13 @@ Additional documentation and guides are available in the
 - CMake 3.16 or newer
 - libpcap development files (`pcap.h` / `libpcap`)
 - `CAP_NET_RAW`/`CAP_NET_ADMIN` or root for live capture and raw-frame injection
+
+### Linux-only notes
+
+This library is intentionally Linux-specific. It depends on Linux `ioctl`/`ethtool` offload
+controls, `ifreq`/`AF_PACKET` address discovery, and libpcap behavior used by this
+implementation (`pcap_inject`, immediate/nonblocking capture). The public header emits a
+compile error on non-Linux platforms and CMake warns when configuring on non-Linux systems.
 
 ## Build
 
@@ -62,17 +71,53 @@ The loopback send/receive integration tests need raw-capture privileges (`CAP_NE
 Without those privileges CTest reports the loopback test as skipped; in CI they are run with sudo
 after ensuring `lo` is up.
 
+ThreadSanitizer can be enabled for the concurrency-heavy tests:
+
+```bash
+cmake -S . -B build/tsan -DCMAKE_BUILD_TYPE=Debug -DPCAP_IFACE_MGR_BUILD_TESTS=ON -DPCAP_IFACE_MGR_ENABLE_TSAN=ON
+cmake --build build/tsan -j
+ctest --test-dir build/tsan --output-on-failure
+```
+
+Code coverage instrumentation can be enabled with GCC/Clang:
+
+```bash
+cmake -S . -B build/coverage -DCMAKE_BUILD_TYPE=Debug -DPCAP_IFACE_MGR_BUILD_TESTS=ON -DPCAP_IFACE_MGR_ENABLE_COVERAGE=ON
+cmake --build build/coverage -j
+ctest --test-dir build/coverage --output-on-failure
+# then run gcovr/lcov against build/coverage as desired
+```
+
 ## Integration
 
-### CMake
-
-The library is designed to be consumed from a sibling checkout with `add_subdirectory`:
+### CMake (subdirectory)
 
 ```cmake
 set(PCAP_IFACE_MGR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(../pcap_iface_mgr ${CMAKE_CURRENT_BINARY_DIR}/pcap_iface_mgr)
 
-target_link_libraries(my_app PRIVATE pcap_iface_mgr)
+target_link_libraries(my_app PRIVATE pcap_iface_mgr::pcap_iface_mgr)
+```
+
+### CMake (installed package)
+
+```bash
+cmake -S . -B build/install -DCMAKE_BUILD_TYPE=Release -DPCAP_IFACE_MGR_BUILD_TESTS=OFF
+cmake --build build/install -j
+cmake --install build/install --prefix /tmp/pcap-iface-mgr
+```
+
+```cmake
+find_package(pcap_iface_mgr CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE pcap_iface_mgr::pcap_iface_mgr)
+```
+
+### pkg-config
+
+The install also provides `pcap_iface_mgr.pc`:
+
+```bash
+pkg-config --cflags --libs pcap_iface_mgr
 ```
 
 Public headers are exposed directly from the library's `include` directory, so application code
@@ -83,8 +128,6 @@ includes the header names directly:
 #include "interface_session.hpp"
 #include "packet_stats.hpp"
 ```
-
-There is currently no installed `find_package()` package configuration; see `TODO.txt`.
 
 ## Usage
 
@@ -131,8 +174,9 @@ use `discover_interfaces()` when UI enumeration order matters.
 
 Each transmit worker repeatedly calls the caller-supplied provider. The provider fills
 `frame.bytes` with a complete Ethernet frame and controls pacing with `frame.period_us`. Returning
-`false` stops that worker; call `stop_transmit()` to set the interface inactive and join the
-workers. `session.send()` can also be used directly for one frame.
+`false` stops that worker. `transmit_active()` becomes false automatically when the last worker
+exits (including provider `false` return or provider exception); call `stop_transmit()` to join
+workers and clear provider/callback state. `session.send()` can also be used directly for one frame.
 
 ```cpp
 session->start_transmit(2,
@@ -151,7 +195,15 @@ mgr.stop_transmit("eth0");
 
 The optional `TransmitResultCallback` receives each sent frame and an `injected` success flag.
 `send()` and the transmit workers use `pcap_inject()` and update TX statistics; TX error counters
-increment on failed injections. Frames exceeding `2048` bytes are rejected by `send()`.
+increment on failed injections. Frames exceeding `2000` bytes are rejected by `send()`.
+
+An optional event callback can observe oversize/drop, capture, and injection failures:
+
+```cpp
+session->set_event_callback([](const pcap_iface_mgr::Event& ev) {
+  // ev.kind, ev.interface, ev.message, ev.value
+});
+```
 
 ### Statistics
 
@@ -177,10 +229,10 @@ thread. All `PacketStats` accessors are thread-safe.
 
 ### Behavioral notes
 
-- Capture uses `snaplen=2048`, promiscuous mode, immediate mode, and a nonblocking receive loop.
-- Packet payloads larger than `2048` bytes are not supported by the capture buffer; capture records
-  with a captured length above `2048` are counted and dropped. The library intentionally does not
-  track a separate captured-vs-original packet length.
+- Capture uses `snaplen=2000`, promiscuous mode (with fallback to non-promiscuous if activation rejects it), immediate mode, and a nonblocking receive loop.
+- Packets larger than the 2000-byte envelope (`caplen` or original `len` > 2000) are discarded and
+  counted as RX oversize packets. The library intentionally does not expose a separate
+  captured-vs-original length beyond this drop/count policy.
 - GRO/LRO offloads are disabled on a best-effort basis when an interface is opened and restored on
   close when the library changed them.
 - The library intentionally does not parse packets or build protocol headers.
@@ -190,6 +242,7 @@ thread. All `PacketStats` accessors are thread-safe.
   inside a capture callback or transmit provider; stop those threads from another thread instead.
 - `InterfaceSession*` pointers remain valid until the session is removed by `refresh()` or the
   manager is destroyed.
+- Linux-only by design; see requirements above for the specific dependencies.
 
 ## License
 

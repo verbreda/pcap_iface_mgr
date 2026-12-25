@@ -1,0 +1,11 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=@CMAKE_INSTALL_FULL_LIBDIR@
+includedir=@CMAKE_INSTALL_FULL_INCLUDEDIR@
+
+Name: pcap_iface_mgr
+Description: Linux/libpcap interface capture and transmit manager
+Version: @PROJECT_VERSION@
+Requires:
+Libs: -L${libdir} -lpcap_iface_mgr -lpcap
+Cflags: -I${includedir}

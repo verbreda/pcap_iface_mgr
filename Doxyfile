@@ -1,0 +1,11 @@
+PROJECT_NAME           = "pcap_iface_mgr"
+OUTPUT_DIRECTORY       = docs/api
+INPUT                  = include README.md
+FILE_PATTERNS          = *.hpp *.md
+RECURSIVE              = NO
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+GENERATE_LATEX         = NO
+GENERATE_HTML          = YES
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO

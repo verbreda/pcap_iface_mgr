@@ -3,38 +3,52 @@ pcap_iface_mgr TODO
 
 Active / near-term
 ------------------
-- [ ] Add CMake install/export configuration (pcap_iface_mgrConfig.cmake) and
-      pkg-config metadata so applications can use find_package()/pkg-config
-      instead of add_subdirectory().
-- [ ] Clarify transmit worker completion semantics. When a provider returns
-      false, its worker exits but transmit_active() currently remains true
-      until stop_transmit() is called. Consider auto-deactivating when all
-      workers finish, and add a regression test.
-- [ ] Add optional logging/event callbacks for capture oversize/drop events,
-      pcap errors, and injection failures.
-- [ ] Revisit packet length semantics: with snaplen=2048, libpcap truncates
-      larger captured frames to 2048 bytes. Decide whether to capture original
-      wire length separately or document/enforce the current no-distinction
-      policy more strictly.
+1. [x] Add CMake install/export configuration (pcap_iface_mgrConfig.cmake) and
+       pkg-config metadata so applications can use find_package()/pkg-config
+       instead of add_subdirectory().
+2. [x] Clarify transmit worker completion semantics. When a provider returns
+       false, its worker exits but transmit_active() currently remains true
+       until stop_transmit() is called. Consider auto-deactivating when all
+       workers finish, and add a regression test.
+       (Now auto-deactivates when the last worker exits; stop_transmit joins/clears.
+       Loopback test asserts auto-deactivation.)
+3. [x] Add optional logging/event callbacks for capture oversize/drop events,
+       pcap errors, and injection failures.
+4. [x] Revisit packet length semantics: with snaplen=2048, libpcap truncates
+       larger captured frames to 2048 bytes. Decide whether to capture original
+       wire length separately or document/enforce the current no-distinction
+       policy more strictly.
+       (Policy: max envelope 2000 bytes; packets with caplen/len > 2000 are
+       discarded and counted as RX oversize.)
 
 Testing
 -------
-- [ ] Add ThreadSanitizer CI coverage for capture/transmit/stats concurrency.
-- [ ] Add tests for transmit provider exceptions, send failure paths, filter
-      changes while capturing, refresh during active capture, and concurrent
-      open/close operations.
-- [ ] Exercise multiple interfaces in loopback/network-namespace integration
-      tests and cover oversized-frame behavior.
-- [ ] Add code coverage reporting.
+5. [x] Add ThreadSanitizer CI coverage for capture/transmit/stats concurrency.
+6. [x] Add tests for transmit provider exceptions, send failure paths, filter
+       changes while capturing, refresh during active capture, and concurrent
+       open/close operations.
+       (Added loopback/manager tests covering provider exception, send validation
+       failures, live filter changes during capture, and concurrent open/close/refresh.)
+7. [ ] Exercise multiple interfaces in loopback/network-namespace integration
+       tests and cover oversized-frame behavior.
+       (Partially addressed: oversized-frame rejection/count path is tested; true
+       multi-interface/netns coverage still needs a privileged netns test harness.)
+8. [x] Add code coverage reporting.
 
 Portability / robustness
 ------------------------
-- [ ] Document Linux-only dependencies (ethtool ioctls, ifreq, pcap_inject,
-      pcap immediate/nonblocking mode) and add explicit platform guards.
-- [ ] Review promiscuous-mode behavior on loopback and devices that reject it.
-- [ ] Add graceful handling for interface removal while a session is open.
+9. [x] Document Linux-only dependencies (ethtool ioctls, ifreq, pcap_inject,
+       pcap immediate/nonblocking mode) and add explicit platform guards.
+10. [x] Review promiscuous-mode behavior on loopback and devices that reject it.
+       (open() now retries without promiscuous mode on activation failure and emits
+       an event when promiscuous mode is rejected.)
+11. [x] Add graceful handling for interface removal while a session is open.
+       (refresh() marks removed sessions as removed, stops workers, closes pcap, and
+       records an error/event; capture loop exits cleanly if handle disappears.)
 
 Documentation
 -------------
-- [ ] Keep README.md and the GitHub wiki in sync when the API changes.
-- [ ] Consider generating API reference documentation from the public headers.
+12. [x] Keep README.md and the GitHub wiki in sync when the API changes.
+       (README updated for this change set; update the GitHub wiki alongside release.)
+13. [x] Consider generating API reference documentation from the public headers.
+       (Added Doxyfile starter; generate with `doxygen Doxyfile`.)

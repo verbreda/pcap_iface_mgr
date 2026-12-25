@@ -3,6 +3,10 @@
 
 #pragma once
 
+#if !defined(__linux__)
+#error "pcap_iface_mgr is Linux-only (uses Linux ethtool/ioctl/pcap_inject semantics)."
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -70,5 +74,20 @@ using TransmitResultCallback = std::function<void(InterfaceSession& session,
     uint32_t length,
     bool injected,
     void* user)>;
+
+enum class EventKind {
+  OversizeCapture,
+  CaptureError,
+  InjectionFailure,
+};
+
+struct Event {
+  EventKind kind = EventKind::CaptureError;
+  std::string interface;
+  std::string message;
+  uint64_t value = 0;
+};
+
+using EventCallback = std::function<void(const Event& event)>;
 
 } // namespace pcap_iface_mgr

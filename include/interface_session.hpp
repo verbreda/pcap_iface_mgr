@@ -34,6 +34,10 @@ class InterfaceSession {
   Status open();
   Status close();
 
+  // Called by InterfaceManager when refresh() detects the interface is gone.
+  // Stops capture/transmit, closes pcap, and records an error/event.
+  void mark_interface_removed(const std::string& reason = {});
+
   Status start_capture(CaptureCallback callback, void* user);
   void stop_capture();
 
@@ -52,6 +56,11 @@ class InterfaceSession {
 
   Status set_filter(const std::string& filter_expression);
 
+  // Optional callback for oversize/drop, pcap, and injection failure events.
+  // Pass nullptr to disable. The callback may be invoked from capture or
+  // transmit worker threads.
+  void set_event_callback(EventCallback callback);
+
   bool capture_active() const { return capture_active_.load(); }
   bool transmit_active() const { return transmit_active_.load(); }
   bool is_open() const;
@@ -67,6 +76,7 @@ class InterfaceSession {
   void stop_capture_locked();
   void stop_transmit_locked();
   void set_error(const std::string& message);
+  void emit_event(EventKind kind, const std::string& message, uint64_t value = 0);
 
   void disable_rx_offloads();
   void restore_rx_offloads();
@@ -79,6 +89,7 @@ class InterfaceSession {
   mutable std::mutex state_mutex_;
   mutable std::mutex pcap_mutex_;
   mutable std::mutex error_mutex_;
+  mutable std::mutex event_mutex_;
 
   pcap_t* pcap_ = nullptr;
   bpf_u_int32 pcap_net_ = 0;
@@ -102,6 +113,9 @@ class InterfaceSession {
   void* transmit_user_ = nullptr;
   uint32_t transmit_thread_count_ = 0;
   std::vector<std::thread> transmit_threads_;
+  std::atomic<uint32_t> active_transmit_workers_ {0};
+
+  EventCallback event_callback_;
 
   PacketStats stats_;
 };
