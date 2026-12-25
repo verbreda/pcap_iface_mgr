@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -74,7 +75,7 @@ bool TestConcurrentOpenCloseRefresh() {
 bool TestEventCallbackPropagation() {
   pcap_iface_mgr::InterfaceManager mgr;
   (void)mgr.refresh();
-  pcap_iface_mgr::InterfaceSession* session = mgr.find("lo");
+  auto session = mgr.find("lo");
   if (session == nullptr) {
     return true;  // No loopback on this host; nothing to check.
   }
@@ -106,6 +107,76 @@ bool TestEventCallbackPropagation() {
   return ok;
 }
 
+bool TestRefreshWithDiscoveredListAndSharedPtrLifetime() {
+  pcap_iface_mgr::InterfaceManager mgr;
+  mgr.stop_stats_updates();
+
+  pcap_iface_mgr::InterfaceInfo info;
+  info.name = "synthetic0";
+  const uint8_t mac[6] = {1, 2, 3, 4, 5, 6};
+  const uint8_t ipv4[4] = {10, 0, 0, 1};
+  std::memcpy(info.mac.bytes, mac, sizeof(mac));
+  std::memcpy(info.ipv4.bytes, ipv4, sizeof(ipv4));
+
+  bool ok = Expect(mgr.refresh({info}) == pcap_iface_mgr::Status::Ok,
+      "refresh with discovered list succeeded");
+  ok &= Expect(mgr.interfaces().size() == 1 &&
+      mgr.interfaces()[0].name == "synthetic0",
+      "refresh used the supplied discovery result");
+
+  auto held = mgr.find("synthetic0");
+  ok &= Expect(held != nullptr && held->name() == "synthetic0",
+      "find returned the discovered session");
+  if (held == nullptr) return false;
+
+  // Removing the session from the manager must not destroy it while callers
+  // still hold a reference, even if capture/stats are active concurrently.
+  ok &= Expect(mgr.refresh({}) == pcap_iface_mgr::Status::Ok,
+      "empty refresh succeeded");
+  ok &= Expect(mgr.find("synthetic0") == nullptr,
+      "removed session is no longer discoverable");
+  ok &= Expect(held->name() == "synthetic0" &&
+      held->stats().total_rx_packets() == 0,
+      "shared_ptr session stays valid after refresh removal");
+  return ok;
+}
+
+bool TestConcurrentRefreshWhileHoldingSession() {
+  pcap_iface_mgr::InterfaceManager mgr;
+  mgr.start_stats_updates(10, 20);
+
+  pcap_iface_mgr::InterfaceInfo info;
+  info.name = "synthetic0";
+  std::vector<pcap_iface_mgr::InterfaceInfo> present{info};
+  const std::vector<pcap_iface_mgr::InterfaceInfo> empty;
+
+  std::atomic<bool> go{true};
+  std::thread refresher([&]() {
+    bool add = true;
+    while (go.load()) {
+      (void)mgr.refresh(add ? present : empty);
+      add = !add;
+    }
+  });
+  std::thread reader([&]() {
+    while (go.load()) {
+      auto session = mgr.find("synthetic0");
+      if (session != nullptr) {
+        (void)session->name();
+        (void)session->stats().total_rx_packets();
+      }
+      mgr.update_stats(10);
+    }
+  });
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  go.store(false);
+  refresher.join();
+  reader.join();
+  mgr.stop_stats_updates();
+  return true;
+}
+
 bool TestConcurrentRefreshWhileStatsRun() {
   pcap_iface_mgr::InterfaceManager mgr;
   mgr.start_stats_updates(10, 20);
@@ -130,6 +201,8 @@ bool TestConcurrentRefreshWhileStatsRun() {
 int main() {
   bool ok = true;
   ok &= TestAutomaticStatsUpdates();
+  ok &= TestRefreshWithDiscoveredListAndSharedPtrLifetime();
+  ok &= TestConcurrentRefreshWhileHoldingSession();
   ok &= TestConcurrentRefreshWhileStatsRun();
   ok &= TestConcurrentOpenCloseRefresh();
   ok &= TestEventCallbackPropagation();

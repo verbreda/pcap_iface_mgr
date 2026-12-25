@@ -146,7 +146,7 @@ mgr.start_stats_updates(500, 1000); // period_ms, window_ms
 
 mgr.refresh();
 
-auto* session = mgr.find("eth0");
+auto session = mgr.find("eth0");
 if (session != nullptr) {
   session->set_filter("tcp port 443"); // can also be called before open
   session->open();
@@ -168,7 +168,9 @@ const auto interfaces = pcap_iface_mgr::discover_interfaces(&error);
 ```
 
 `InterfaceManager::interfaces()` returns the manager's current sessions in name-sorted order;
-use `discover_interfaces()` when UI enumeration order matters.
+use `discover_interfaces()` when UI enumeration order matters. To ensure the displayed
+interface list and the manager's sessions come from the same discovery pass, pass that result
+to `mgr.refresh(interfaces)` instead of calling `mgr.refresh()` a second time.
 
 ### Transmit
 
@@ -240,8 +242,10 @@ thread. All `PacketStats` accessors are thread-safe.
   valid only during the callback; copy the bytes if they need to outlive it.
 - Do not call `close()`, `stop_capture()`, `stop_transmit()`, or destroy the manager/session from
   inside a capture callback or transmit provider; stop those threads from another thread instead.
-- `InterfaceSession*` pointers remain valid until the session is removed by `refresh()` or the
-  manager is destroyed.
+- `InterfaceManager::find()` returns a `std::shared_ptr<InterfaceSession>` (or
+  `std::shared_ptr<const InterfaceSession>` for a const manager), so holding it keeps the
+  session alive even if `refresh()` removes the interface or the manager is destroyed
+  concurrently.
 - Linux-only by design; see requirements above for the specific dependencies.
 
 ## License

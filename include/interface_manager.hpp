@@ -34,13 +34,18 @@ class InterfaceManager {
   // interfaces no longer present are closed and removed.
   Status refresh();
 
+  // Refreshes sessions from a discovery result obtained earlier from
+  // discover_interfaces(), so applications can render the exact same interface
+  // list that drives session creation without a second discovery pass.
+  Status refresh(const std::vector<InterfaceInfo>& discovered);
+
   std::vector<InterfaceInfo> interfaces() const;
   bool has_interface(const std::string& name) const;
 
-  // Returns nullptr if unknown. The returned pointer remains valid until the
-  // session is removed by refresh() or the manager is destroyed.
-  InterfaceSession* find(const std::string& name);
-  const InterfaceSession* find(const std::string& name) const;
+  // Returns nullptr if unknown. The returned shared_ptr keeps the session alive
+  // even if refresh() removes it or the manager is destroyed concurrently.
+  std::shared_ptr<InterfaceSession> find(const std::string& name);
+  std::shared_ptr<const InterfaceSession> find(const std::string& name) const;
 
   Status open(const std::string& name);
   Status close(const std::string& name);
@@ -78,10 +83,12 @@ class InterfaceManager {
 
  private:
   void stats_thread_main();
+  // Requires mutex_ to be held by the caller.
+  std::vector<std::shared_ptr<InterfaceSession>> snapshot_sessions_locked() const;
 
   mutable std::mutex mutex_;
   mutable std::mutex event_mutex_;
-  std::map<std::string, std::unique_ptr<InterfaceSession>> sessions_;
+  std::map<std::string, std::shared_ptr<InterfaceSession>> sessions_;
   std::string last_error_;
   EventCallback event_callback_;
 

@@ -102,16 +102,20 @@ Status InterfaceManager::refresh() {
     last_error_ = discovery_error;
     return Status::Error;
   }
+  return refresh(found);
+}
 
+Status InterfaceManager::refresh(const std::vector<InterfaceInfo>& found) {
   std::map<std::string, InterfaceInfo> discovered;
   for (const InterfaceInfo& info : found) {
     discovered.emplace(info.name, info);
   }
 
-  std::vector<std::unique_ptr<InterfaceSession>> removed;
+  std::vector<std::shared_ptr<InterfaceSession>> removed;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    // Remove sessions no longer present.
+    // Remove sessions no longer present. Shared ownership keeps removed
+    // sessions alive until mark_interface_removed() has joined their workers.
     for (auto it = sessions_.begin(); it != sessions_.end();) {
       if (discovered.find(it->first) == discovered.end()) {
         removed.push_back(std::move(it->second));
@@ -125,7 +129,7 @@ Status InterfaceManager::refresh() {
     for (const auto& [name, info] : discovered) {
       auto it = sessions_.find(name);
       if (it == sessions_.end()) {
-        auto session = std::make_unique<InterfaceSession>(name, info.mac, info.ipv4);
+        auto session = std::make_shared<InterfaceSession>(name, info.mac, info.ipv4);
         {
           std::lock_guard<std::mutex> event_lock(event_mutex_);
           if (event_callback_) session->set_event_callback(event_callback_);
@@ -140,11 +144,21 @@ Status InterfaceManager::refresh() {
   }
 
   // Close/mark removed sessions outside manager lock (joins threads).
-  for (auto& session : removed) {
+  for (const auto& session : removed) {
     session->mark_interface_removed("no longer present during refresh");
   }
 
   return Status::Ok;
+}
+
+std::vector<std::shared_ptr<InterfaceSession>>
+InterfaceManager::snapshot_sessions_locked() const {
+  std::vector<std::shared_ptr<InterfaceSession>> sessions;
+  sessions.reserve(sessions_.size());
+  for (const auto& [_, session] : sessions_) {
+    sessions.push_back(session);
+  }
+  return sessions;
 }
 
 void InterfaceManager::set_event_callback(EventCallback callback) {
@@ -152,15 +166,12 @@ void InterfaceManager::set_event_callback(EventCallback callback) {
     std::lock_guard<std::mutex> lock(event_mutex_);
     event_callback_ = callback;
   }
-  std::vector<InterfaceSession*> sessions;
+  std::vector<std::shared_ptr<InterfaceSession>> sessions;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    sessions.reserve(sessions_.size());
-    for (auto& [name, session] : sessions_) {
-      sessions.push_back(session.get());
-    }
+    sessions = snapshot_sessions_locked();
   }
-  for (auto* session : sessions) {
+  for (const auto& session : sessions) {
     session->set_event_callback(callback);
   }
 }
@@ -184,20 +195,20 @@ bool InterfaceManager::has_interface(const std::string& name) const {
   return sessions_.find(name) != sessions_.end();
 }
 
-InterfaceSession* InterfaceManager::find(const std::string& name) {
+std::shared_ptr<InterfaceSession> InterfaceManager::find(const std::string& name) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = sessions_.find(name);
-  return it == sessions_.end() ? nullptr : it->second.get();
+  return it == sessions_.end() ? nullptr : it->second;
 }
 
-const InterfaceSession* InterfaceManager::find(const std::string& name) const {
+std::shared_ptr<const InterfaceSession> InterfaceManager::find(const std::string& name) const {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = sessions_.find(name);
-  return it == sessions_.end() ? nullptr : it->second.get();
+  return it == sessions_.end() ? nullptr : it->second;
 }
 
 Status InterfaceManager::open(const std::string& name) {
-  InterfaceSession* session = find(name);
+  auto session = find(name);
   if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
   const Status status = session->open();
   if (status != Status::Ok) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = session->last_error(); }
@@ -205,25 +216,24 @@ Status InterfaceManager::open(const std::string& name) {
 }
 
 Status InterfaceManager::close(const std::string& name) {
-  InterfaceSession* session = find(name);
+  auto session = find(name);
   if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
   return session->close();
 }
 
 void InterfaceManager::close_all() {
-  std::vector<InterfaceSession*> sessions;
+  std::vector<std::shared_ptr<InterfaceSession>> sessions;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    sessions.reserve(sessions_.size());
-    for (auto& [_, session] : sessions_) sessions.push_back(session.get());
+    sessions = snapshot_sessions_locked();
   }
-  for (InterfaceSession* session : sessions) {
+  for (const auto& session : sessions) {
     session->close();
   }
 }
 
 Status InterfaceManager::start_capture(const std::string& name, CaptureCallback callback, void* user) {
-  InterfaceSession* session = find(name);
+  auto session = find(name);
   if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
   const Status status = session->start_capture(std::move(callback), user);
   if (status != Status::Ok) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = session->last_error(); }
@@ -231,7 +241,7 @@ Status InterfaceManager::start_capture(const std::string& name, CaptureCallback 
 }
 
 void InterfaceManager::stop_capture(const std::string& name) {
-  if (InterfaceSession* session = find(name)) session->stop_capture();
+  if (auto session = find(name)) session->stop_capture();
 }
 
 Status InterfaceManager::start_transmit(const std::string& name,
@@ -239,7 +249,7 @@ Status InterfaceManager::start_transmit(const std::string& name,
     TransmitProvider provider,
     void* user,
     TransmitResultCallback result_callback) {
-  InterfaceSession* session = find(name);
+  auto session = find(name);
   if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
   const Status status = session->start_transmit(thread_count, std::move(provider), user, std::move(result_callback));
   if (status != Status::Ok) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = session->last_error(); }
@@ -247,11 +257,11 @@ Status InterfaceManager::start_transmit(const std::string& name,
 }
 
 void InterfaceManager::stop_transmit(const std::string& name) {
-  if (InterfaceSession* session = find(name)) session->stop_transmit();
+  if (auto session = find(name)) session->stop_transmit();
 }
 
 Status InterfaceManager::set_filter(const std::string& name, const std::string& filter_expression) {
-  InterfaceSession* session = find(name);
+  auto session = find(name);
   if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
   const Status status = session->set_filter(filter_expression);
   if (status != Status::Ok) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = session->last_error(); }
@@ -259,13 +269,12 @@ Status InterfaceManager::set_filter(const std::string& name, const std::string& 
 }
 
 void InterfaceManager::update_stats(uint32_t window_ms) {
-  std::vector<InterfaceSession*> sessions;
+  std::vector<std::shared_ptr<InterfaceSession>> sessions;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    sessions.reserve(sessions_.size());
-    for (auto& [_, session] : sessions_) sessions.push_back(session.get());
+    sessions = snapshot_sessions_locked();
   }
-  for (InterfaceSession* session : sessions) {
+  for (const auto& session : sessions) {
     session->stats().UpdateBandwidth(window_ms);
   }
 }

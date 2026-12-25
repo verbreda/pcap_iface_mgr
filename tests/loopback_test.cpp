@@ -490,7 +490,7 @@ bool TestManagerTransmitAndFilter() {
     return false;
   }
 
-  pcap_iface_mgr::InterfaceSession* session = manager.find("lo");
+  auto session = manager.find("lo");
   bool ok = Expect(session != nullptr, "manager did not return loopback session");
   if (!ok) {
     manager.close("lo");
@@ -543,7 +543,7 @@ bool TestManagerTransmitAndFilter() {
   ok &= Expect(capture.WaitForPayloadMarkers(expectedMarkers,
                   std::chrono::milliseconds(2000)),
       "loopback capture did not receive all transmitted frames");
-  ok &= Expect(WaitForTransmitInactive(session, std::chrono::milliseconds(2000)),
+  ok &= Expect(WaitForTransmitInactive(session.get(), std::chrono::milliseconds(2000)),
       "transmit did not auto-deactivate after providers returned false");
   manager.stop_transmit("lo");
   manager.stop_capture("lo");
