@@ -16,7 +16,9 @@
 
 namespace pcap_iface_mgr {
 
-constexpr size_t kMaxCaptureBytes = 2048;
+// Maximum supported Ethernet frame envelope for capture/send (bytes).
+// Packets with caplen or original length above this are treated as oversize.
+constexpr size_t kMaxCaptureBytes = 2000;
 
 enum class Status {
   Ok = 0,

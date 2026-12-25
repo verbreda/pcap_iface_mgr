@@ -45,7 +45,7 @@ jobs:
       - name: Run loopback integration tests
         run: |
           sudo ip link set lo up
-          sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/ci" --output-on-failure -R loopback
+          sudo ctest --test-dir "$GITHUB_WORKSPACE/build/ci" --output-on-failure -R loopback
 
   sanitizers:
     name: AddressSanitizer and UBSan
@@ -77,7 +77,7 @@ jobs:
       - name: Run loopback integration tests
         run: |
           sudo ip link set lo up
-          sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/sanitizers" --output-on-failure -R loopback
+          sudo ctest --test-dir "$GITHUB_WORKSPACE/build/sanitizers" --output-on-failure -R loopback
 
   tsan:
     name: ThreadSanitizer
@@ -108,7 +108,7 @@ jobs:
       - name: Run loopback integration tests
         run: |
           sudo ip link set lo up
-          sudo -E ctest --test-dir "$GITHUB_WORKSPACE/build/tsan" --output-on-failure -R loopback
+          sudo ctest --test-dir "$GITHUB_WORKSPACE/build/tsan" --output-on-failure -R loopback
 
   coverage:
     name: Coverage
