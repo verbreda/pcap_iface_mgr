@@ -58,6 +58,10 @@ class InterfaceManager {
 
   Status set_filter(const std::string& name, const std::string& filter_expression);
 
+  // Installs an event callback on all current sessions and on sessions created
+  // by future refresh() calls. Pass nullptr to disable.
+  void set_event_callback(EventCallback callback);
+
   // A background stats-update thread starts automatically with a 1000 ms
   // period and a 1000 ms bandwidth window. These calls reconfigure it at any
   // time; calling start after stop restarts it.
@@ -76,8 +80,10 @@ class InterfaceManager {
   void stats_thread_main();
 
   mutable std::mutex mutex_;
+  mutable std::mutex event_mutex_;
   std::map<std::string, std::unique_ptr<InterfaceSession>> sessions_;
   std::string last_error_;
+  EventCallback event_callback_;
 
   std::atomic<bool> stats_updates_active_ {false};
   std::atomic<uint32_t> stats_update_period_ms_ {1000};

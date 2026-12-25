@@ -33,6 +33,44 @@ void set_ifreq_name(struct ifreq& ifr, const std::string& name) {
   ifr.ifr_name[n] = '\0';
 }
 
+std::string pcap_error_detail(pcap_t* pcap) {
+  const char* err = pcap_geterr(pcap);
+  return (err != nullptr && err[0] != '\0') ? std::string(err) : std::string();
+}
+
+std::string pcap_status_message(int rc, pcap_t* pcap) {
+  std::string msg = pcap_statustostr(rc);
+  const std::string detail = pcap_error_detail(pcap);
+  if (!detail.empty() && detail.find(msg) == std::string::npos) {
+    msg += " (" + detail + ")";
+  }
+  return msg;
+}
+
+// Configures a freshly created pcap handle and reports the first setter error.
+bool configure_capture(pcap_t* pcap, const std::string& name,
+                       bool promisc, std::string* error) {
+  int rc = pcap_set_snaplen(pcap, static_cast<int>(kMaxCaptureBytes));
+  if (rc != 0) {
+    *error = "pcap_set_snaplen failed for " + name + ": " + pcap_status_message(rc, pcap);
+    return false;
+  }
+  rc = pcap_set_promisc(pcap, promisc ? 1 : 0);
+  if (rc != 0) {
+    *error = "pcap_set_promisc failed for " + name + ": " + pcap_status_message(rc, pcap);
+    return false;
+  }
+  rc = pcap_set_immediate_mode(pcap, 1);
+  if (rc != 0) {
+    *error = "pcap_set_immediate_mode failed for " + name + ": " + pcap_status_message(rc, pcap);
+    return false;
+  }
+  return true;
+}
+
+std::string activate_warning_message(int rc, pcap_t* pcap, const std::string& name) {
+  return "pcap_activate warning on " + name + ": " + pcap_status_message(rc, pcap);
+}
 
 } // namespace
 
@@ -145,45 +183,58 @@ Status InterfaceSession::open() {
     pcap_mask_ = PCAP_NETMASK_UNKNOWN;
   }
 
-  pcap_t* pcap = pcap_create(name_.c_str(), pcap_errbuf_);
-  if (pcap == nullptr) {
-    set_error(std::string("pcap_create failed for ") + name_ + ": " + pcap_errbuf_);
-    return Status::Error;
-  }
+  pcap_t* pcap = nullptr;
+  std::string first_error;
+  std::vector<std::string> warnings;
 
-  // Babyshark-compatible capture setup.
-  pcap_set_snaplen(pcap, static_cast<int>(kMaxCaptureBytes));
-  pcap_set_promisc(pcap, 1);
-  pcap_set_immediate_mode(pcap, 1);
+  // Babyshark-compatible capture setup with checked setters. Positive
+  // pcap_activate() results are libpcap warnings, not failures.
+  auto try_open = [&](bool promisc, pcap_t** out_pcap,
+                      std::string* open_error) -> bool {
+    pcap_errbuf_[0] = '\0';
+    pcap_t* handle = pcap_create(name_.c_str(), pcap_errbuf_);
+    if (handle == nullptr) {
+      *open_error = std::string("pcap_create failed for ") + name_ + ": " + pcap_errbuf_;
+      return false;
+    }
+    std::string config_error;
+    if (!configure_capture(handle, name_, promisc, &config_error)) {
+      *open_error = config_error;
+      pcap_close(handle);
+      return false;
+    }
+    const int activate_rc = pcap_activate(handle);
+    if (activate_rc < 0) {
+      *open_error = std::string("pcap_activate failed for ") + name_ + ": " +
+          pcap_status_message(activate_rc, handle);
+      pcap_close(handle);
+      return false;
+    }
+    if (activate_rc > 0) {
+      warnings.push_back(activate_warning_message(activate_rc, handle, name_));
+    }
+    *out_pcap = handle;
+    return true;
+  };
 
-  int activate_rc = pcap_activate(pcap);
-  if (activate_rc < 0) {
+  if (!try_open(true, &pcap, &first_error)) {
     // Some devices (notably loopback or restricted interfaces) reject
     // promiscuous mode. Retry once without promiscuous mode.
-    const std::string first_err = pcap_geterr(pcap) ? pcap_geterr(pcap) : "";
-    pcap_close(pcap);
-
-    pcap_errbuf_[0] = '\0';
-    pcap = pcap_create(name_.c_str(), pcap_errbuf_);
-    if (pcap == nullptr) {
-      set_error(std::string("pcap_create failed for ") + name_ + ": " + pcap_errbuf_);
+    warnings.clear();
+    std::string retry_error;
+    if (!try_open(false, &pcap, &retry_error)) {
+      set_error(retry_error +
+          (first_error.empty() ? "" : (" (promiscuous retry after: " + first_error + ")")));
       return Status::Error;
     }
-    pcap_set_snaplen(pcap, static_cast<int>(kMaxCaptureBytes));
-    pcap_set_promisc(pcap, 0);
-    pcap_set_immediate_mode(pcap, 1);
-    activate_rc = pcap_activate(pcap);
-    if (activate_rc < 0) {
-      set_error(std::string("pcap_activate failed for ") + name_ + ": " + pcap_geterr(pcap) +
-          (first_err.empty() ? "" : (" (promiscuous retry after: " + first_err + ")")));
-      pcap_close(pcap);
-      return Status::Error;
-    }
-    emit_event(EventKind::CaptureError,
-        "promiscuous mode rejected; opened without promiscuous mode");
+    warnings.push_back("promiscuous mode request failed on " + name_ +
+        "; opened without promiscuous mode");
   }
 
   pcap_ = pcap;
+  for (const std::string& warning : warnings) {
+    emit_event(EventKind::CaptureWarning, warning);
+  }
 
   // Install pre-configured filter, if any.
   if (!filter_expression_.empty()) {

@@ -81,6 +81,8 @@ enum class EventKind {
   OversizeCapture,
   CaptureError,
   InjectionFailure,
+  // Non-fatal libpcap warning (e.g. pcap_activate() returning PCAP_WARNING_*).
+  CaptureWarning,
 };
 
 struct Event {

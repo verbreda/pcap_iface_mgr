@@ -125,7 +125,12 @@ Status InterfaceManager::refresh() {
     for (const auto& [name, info] : discovered) {
       auto it = sessions_.find(name);
       if (it == sessions_.end()) {
-        sessions_.emplace(name, std::make_unique<InterfaceSession>(name, info.mac, info.ipv4));
+        auto session = std::make_unique<InterfaceSession>(name, info.mac, info.ipv4);
+        {
+          std::lock_guard<std::mutex> event_lock(event_mutex_);
+          if (event_callback_) session->set_event_callback(event_callback_);
+        }
+        sessions_.emplace(name, std::move(session));
       } else {
         it->second->update_addresses(info.mac, info.ipv4);
       }
@@ -140,6 +145,24 @@ Status InterfaceManager::refresh() {
   }
 
   return Status::Ok;
+}
+
+void InterfaceManager::set_event_callback(EventCallback callback) {
+  {
+    std::lock_guard<std::mutex> lock(event_mutex_);
+    event_callback_ = callback;
+  }
+  std::vector<InterfaceSession*> sessions;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sessions.reserve(sessions_.size());
+    for (auto& [name, session] : sessions_) {
+      sessions.push_back(session.get());
+    }
+  }
+  for (auto* session : sessions) {
+    session->set_event_callback(callback);
+  }
 }
 
 std::vector<InterfaceInfo> InterfaceManager::interfaces() const {

@@ -71,6 +71,41 @@ bool TestConcurrentOpenCloseRefresh() {
   return true;
 }
 
+bool TestEventCallbackPropagation() {
+  pcap_iface_mgr::InterfaceManager mgr;
+  (void)mgr.refresh();
+  pcap_iface_mgr::InterfaceSession* session = mgr.find("lo");
+  if (session == nullptr) {
+    return true;  // No loopback on this host; nothing to check.
+  }
+
+  std::atomic<int> events{0};
+  mgr.set_event_callback([&](const pcap_iface_mgr::Event& ev) {
+    if (ev.kind == pcap_iface_mgr::EventKind::InjectionFailure) {
+      events.fetch_add(1);
+    }
+  });
+  (void)session->send(nullptr, 0);
+  bool ok = Expect(events.load() == 1,
+      "manager event callback reaches existing session");
+
+  std::atomic<int> replacement_events{0};
+  mgr.set_event_callback([&](const pcap_iface_mgr::Event& ev) {
+    if (ev.kind == pcap_iface_mgr::EventKind::InjectionFailure) {
+      replacement_events.fetch_add(1);
+    }
+  });
+  (void)mgr.refresh();
+  session = mgr.find("lo");
+  ok &= Expect(session != nullptr, "loopback survives refresh");
+  if (session != nullptr) {
+    (void)session->send(nullptr, 0);
+    ok &= Expect(replacement_events.load() == 1,
+        "replacement callback reaches refreshed session");
+  }
+  return ok;
+}
+
 bool TestConcurrentRefreshWhileStatsRun() {
   pcap_iface_mgr::InterfaceManager mgr;
   mgr.start_stats_updates(10, 20);
@@ -97,6 +132,7 @@ int main() {
   ok &= TestAutomaticStatsUpdates();
   ok &= TestConcurrentRefreshWhileStatsRun();
   ok &= TestConcurrentOpenCloseRefresh();
+  ok &= TestEventCallbackPropagation();
   if (!ok) {
     return 1;
   }

@@ -22,14 +22,14 @@ Keep the README and wiki in sync when the public API or behavior changes.
 - Capture configured with `snaplen=2000`, promiscuous mode, immediate mode, nonblocking receive loop.
 - Best-effort GRO/LRO disable while an interface is open (restored on close when disabled by the library).
 - BPF capture filter validation before an interface is opened, with live filter updates while open.
-- Optional event callback for oversize/drop, capture, and injection-failure notifications.
+- Optional event callback for oversize/drop, capture errors/warnings, and injection-failure notifications.
 
 ## Requirements
 
 - Linux (uses `ifreq`/ioctl interface queries, Linux ethtool ioctls, and `pcap_inject`)
 - C++17 compiler
 - CMake 3.16 or newer
-- libpcap development files (`pcap.h` / `libpcap`)
+- libpcap >= 1.5 development files (`pcap.h` / `libpcap`; needed for `pcap_set_immediate_mode()`)
 - `CAP_NET_RAW`/`CAP_NET_ADMIN` or root for live capture and raw-frame injection
 
 ### Linux-only notes
