@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Verbree
 
 #include "interface_session.hpp"
+#include "pcap_writer.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -377,6 +378,27 @@ void InterfaceSession::capture_thread_main() {
     const uint32_t len = recv_one(buffer, &ts);
     if (len > 0) {
       stats_.AddRxPacket(len);
+      std::shared_ptr<PcapWriter> writer;
+      {
+        std::lock_guard<std::mutex> lock(capture_file_mutex_);
+        writer = capture_file_;
+      }
+      if (writer) {
+        const CapturedPacket file_packet{buffer, len, ts};
+        if (writer->write(file_packet) != Status::Ok) {
+          bool still_active = false;
+          {
+            std::lock_guard<std::mutex> lock(capture_file_mutex_);
+            still_active = (capture_file_ == writer);
+          }
+          if (still_active) {
+            const std::string msg = "capture file write failed on " + name_ +
+                " (" + writer->path() + "): " + writer->last_error();
+            set_error(msg);
+            emit_event(EventKind::CaptureError, msg);
+          }
+        }
+      }
       if (capture_callback_) {
         CapturedPacket packet;
         packet.data = buffer;
@@ -435,6 +457,10 @@ Status InterfaceSession::start_capture(CaptureCallback callback, void* user) {
     }
   }
 
+  return start_capture_locked(std::move(callback), user);
+}
+
+Status InterfaceSession::start_capture_locked(CaptureCallback callback, void* user) {
   if (capture_thread_.joinable()) {
     capture_thread_.join();
   }
@@ -454,6 +480,100 @@ Status InterfaceSession::start_capture(CaptureCallback callback, void* user) {
   return Status::Ok;
 }
 
+Status InterfaceSession::start_capture_file(const std::string& path) {
+  if (path.empty()) {
+    set_error("capture file path is required");
+    return Status::Error;
+  }
+
+  std::lock_guard<std::mutex> lifecycle(state_mutex_);
+  int linktype = DLT_EN10MB;
+  int snaplen = static_cast<int>(kMaxCaptureBytes);
+  {
+    std::lock_guard<std::mutex> lock(pcap_mutex_);
+    if (pcap_ == nullptr) {
+      set_error("interface must be open before capture file: " + name_);
+      return Status::Error;
+    }
+    linktype = pcap_datalink(pcap_);
+    if (linktype < 0) {
+      linktype = DLT_EN10MB;
+    }
+    snaplen = pcap_snapshot(pcap_);
+    if (snaplen <= 0) {
+      snaplen = static_cast<int>(kMaxCaptureBytes);
+    }
+  }
+
+  auto writer = std::make_shared<PcapWriter>();
+  if (writer->open(path, linktype, static_cast<uint32_t>(snaplen)) != Status::Ok) {
+    const std::string msg = "failed to open capture file '" + path + "' on " +
+        name_ + ": " + writer->last_error();
+    set_error(msg);
+    emit_event(EventKind::CaptureError, msg);
+    return Status::Error;
+  }
+
+  // Holding capture_file_mutex_ while starting the capture thread prevents the
+  // first captured packet from being processed before the writer is installed.
+  std::shared_ptr<PcapWriter> previous;
+  {
+    std::lock_guard<std::mutex> lock(capture_file_mutex_);
+    if (!capture_active_.load()) {
+      if (start_capture_locked(nullptr, nullptr) != Status::Ok) {
+        return Status::Error;
+      }
+    }
+    previous = std::move(capture_file_);
+    capture_file_ = std::move(writer);
+  }
+
+  if (previous) {
+    const Status status = previous->close();
+    if (status != Status::Ok) {
+      const std::string msg = "failed to close previous capture file '" +
+          previous->path() + "' on " + name_ + ": " + previous->last_error();
+      set_error(msg);
+      emit_event(EventKind::CaptureError, msg);
+      return Status::Error;
+    }
+  }
+
+  { std::lock_guard<std::mutex> lock(error_mutex_); last_error_.clear(); }
+  return Status::Ok;
+}
+
+Status InterfaceSession::stop_capture_file() {
+  std::shared_ptr<PcapWriter> writer;
+  {
+    std::lock_guard<std::mutex> lock(capture_file_mutex_);
+    writer = std::move(capture_file_);
+  }
+  if (!writer) {
+    return Status::Ok;
+  }
+
+  const Status status = writer->close();
+  if (status != Status::Ok) {
+    const std::string msg = "failed to close capture file '" + writer->path() +
+        "' on " + name_ + ": " + writer->last_error();
+    set_error(msg);
+    emit_event(EventKind::CaptureError, msg);
+    return Status::Error;
+  }
+  return Status::Ok;
+}
+
+bool InterfaceSession::capture_file_active() const {
+  std::lock_guard<std::mutex> lock(capture_file_mutex_);
+  return capture_file_ != nullptr && capture_file_->is_open();
+}
+
+std::string InterfaceSession::capture_file_path() const {
+  std::lock_guard<std::mutex> lock(capture_file_mutex_);
+  return capture_file_ ? capture_file_->path() : std::string();
+}
+
 void InterfaceSession::stop_capture() {
   std::lock_guard<std::mutex> lifecycle(state_mutex_);
   stop_capture_locked();
@@ -466,6 +586,7 @@ void InterfaceSession::stop_capture_locked() {
   }
   capture_callback_ = nullptr;
   capture_user_ = nullptr;
+  (void)stop_capture_file();
 }
 
 void InterfaceSession::transmit_thread_main() {

@@ -48,6 +48,7 @@ add_library(pcap_iface_mgr
   src/interface_manager.cpp
   src/interface_session.cpp
   src/packet_stats.cpp
+  src/pcap_writer.cpp
 )
 add_library(pcap_iface_mgr::pcap_iface_mgr ALIAS pcap_iface_mgr)
 
@@ -85,6 +86,7 @@ install(FILES
   include/interface_manager.hpp
   include/interface_session.hpp
   include/packet_stats.hpp
+  include/pcap_writer.hpp
   include/types.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 

@@ -244,6 +244,23 @@ void InterfaceManager::stop_capture(const std::string& name) {
   if (auto session = find(name)) session->stop_capture();
 }
 
+Status InterfaceManager::start_capture_file(const std::string& name,
+                                            const std::string& path) {
+  auto session = find(name);
+  if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
+  const Status status = session->start_capture_file(path);
+  if (status != Status::Ok) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = session->last_error(); }
+  return status;
+}
+
+Status InterfaceManager::stop_capture_file(const std::string& name) {
+  auto session = find(name);
+  if (session == nullptr) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = "unknown interface: " + name; return Status::Error; }
+  const Status status = session->stop_capture_file();
+  if (status != Status::Ok) { std::lock_guard<std::mutex> lock(mutex_); last_error_ = session->last_error(); }
+  return status;
+}
+
 Status InterfaceManager::start_transmit(const std::string& name,
     uint32_t thread_count,
     TransmitProvider provider,

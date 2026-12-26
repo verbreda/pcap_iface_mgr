@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -16,6 +17,8 @@
 #include <pcap/pcap.h>
 
 namespace pcap_iface_mgr {
+
+class PcapWriter;
 
 class InterfaceSession {
  public:
@@ -40,6 +43,18 @@ class InterfaceSession {
 
   Status start_capture(CaptureCallback callback, void* user);
   void stop_capture();
+
+  // Saves captured packets to `path` in classic pcap format. May be called
+  // before or after start_capture(); if capture is not yet running, this starts
+  // it (without a packet callback). Call start_capture() first when both a
+  // packet callback and a capture file are desired. Calling this again replaces
+  // (and flushes/closes) the previous capture file.
+  // stop_capture_file() closes the active file without stopping capture;
+  // stop_capture(), close(), and mark_interface_removed() close it as well.
+  Status start_capture_file(const std::string& path);
+  Status stop_capture_file();
+  bool capture_file_active() const;
+  std::string capture_file_path() const;
 
   // Starts `thread_count` transmit workers. Each worker repeatedly calls
   // `provider` to obtain the next frame. The provider controls pacing via
@@ -73,6 +88,7 @@ class InterfaceSession {
  private:
   void capture_thread_main();
   void transmit_thread_main();
+  Status start_capture_locked(CaptureCallback callback, void* user);
   void stop_capture_locked();
   void stop_transmit_locked();
   void set_error(const std::string& message);
@@ -107,6 +123,9 @@ class InterfaceSession {
   CaptureCallback capture_callback_;
   void* capture_user_ = nullptr;
   std::thread capture_thread_;
+
+  mutable std::mutex capture_file_mutex_;
+  std::shared_ptr<PcapWriter> capture_file_;
 
   TransmitProvider transmit_provider_;
   TransmitResultCallback transmit_result_callback_;

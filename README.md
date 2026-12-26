@@ -23,6 +23,7 @@ Keep the README and wiki in sync when the public API or behavior changes.
 - Best-effort GRO/LRO disable while an interface is open (restored on close when disabled by the library).
 - BPF capture filter validation before an interface is opened, with live filter updates while open.
 - Optional event callback for oversize/drop, capture errors/warnings, and injection-failure notifications.
+- Save captured packets to classic libpcap (`.pcap`) files via `PcapWriter` or `start_capture_file()` on sessions/manager.
 
 ## Requirements
 
@@ -65,7 +66,8 @@ The test suite includes:
 
 - `pcap_iface_mgr_packet_stats` — counter, wire-overhead, bandwidth decay, peak, and series tests
 - `pcap_iface_mgr_auto_stats` — default, reconfigured, stopped, and restarted stats updates
-- `pcap_iface_mgr_loopback` — loopback send/receive, capture filtering, transmit workers, and counter checks
+- `pcap_iface_mgr_loopback` — loopback send/receive, capture filtering, transmit workers, capture-to-file saving, and counter checks
+- `pcap_iface_mgr_pcap_writer` — pcap file format/round-trip, validation/error paths, and concurrent writes
 
 The loopback send/receive integration tests need raw-capture privileges (`CAP_NET_RAW` or root).
 Without those privileges CTest reports the loopback test as skipped; in CI they are run with sudo
@@ -127,6 +129,7 @@ includes the header names directly:
 #include "interface_manager.hpp"
 #include "interface_session.hpp"
 #include "packet_stats.hpp"
+#include "pcap_writer.hpp"
 ```
 
 ## Usage
@@ -207,6 +210,44 @@ session->set_event_callback([](const pcap_iface_mgr::Event& ev) {
 });
 ```
 
+### Saving captures to a pcap file
+
+Captured packets can be written to a classic libpcap (`.pcap`) file either automatically by a
+session or directly from a capture callback:
+
+```cpp
+// Option 1: let the session/manager save captured packets.
+session->set_filter("tcp port 443");
+session->open();
+session->start_capture_file("capture.pcap"); // starts capture if not already running
+// ... traffic ...
+session->stop_capture();                     // stops capture and flushes/closes the file
+```
+
+`start_capture_file()` may also be called after `start_capture()` to record packets alongside a
+capture callback (call `start_capture()` first if you want both). Use `stop_capture_file()` to
+flush/close the active file while leaving capture running, `capture_file_active()` /
+`capture_file_path()` to inspect it, and call `start_capture_file()` again to switch files.
+`close()` and `mark_interface_removed()` close the file as well. `InterfaceManager` exposes
+`start_capture_file(name, path)` and `stop_capture_file(name)` wrappers.
+
+```cpp
+// Option 2: write packets yourself from a capture callback.
+pcap_iface_mgr::PcapWriter writer("callback_capture.pcap");
+session->start_capture([](pcap_iface_mgr::InterfaceSession&,
+                          const pcap_iface_mgr::CapturedPacket& pkt,
+                          void* user) {
+  static_cast<pcap_iface_mgr::PcapWriter*>(user)->write(pkt);
+}, &writer);
+```
+
+`PcapWriter::write()` accepts a `CapturedPacket` (keeping its `timestamp`) or explicit data,
+length, and `timeval`. The writer uses `pcap_open_dead()`/`pcap_dump_open()` and defaults to
+`DLT_EN10MB` with `snaplen=kMaxCaptureBytes`; custom linktype/snaplen can be passed to its
+constructor or `open()`. It is thread-safe and buffered, so call `flush()` or `close()` (or let
+the destructor close it) to finalize the file and surface I/O errors. Session-managed files use
+the live pcap handle's datalink type and snapshot length.
+
 ### Statistics
 
 Every `InterfaceSession` owns a `PacketStats` object accessible via `session->stats()`:
@@ -240,6 +281,11 @@ thread. All `PacketStats` accessors are thread-safe.
 - The library intentionally does not parse packets or build protocol headers.
 - Capture callbacks run on the per-interface capture thread. The `CapturedPacket::data` pointer is
   valid only during the callback; copy the bytes if they need to outlive it.
+- Session-managed pcap files contain the same packets delivered to capture callbacks (after the
+  capture filter and the 2000-byte oversize drop policy), with their original capture timestamps.
+  Writes are buffered by libpcap; `stop_capture_file()` flushes/closes the file and reports I/O
+  errors via `Status`, `last_error()`, and `CaptureError` events. `stop_capture()` and `close()`
+  also flush/close the file and surface errors via `last_error()`/events.
 - Do not call `close()`, `stop_capture()`, `stop_transmit()`, or destroy the manager/session from
   inside a capture callback or transmit provider; stop those threads from another thread instead.
 - `InterfaceManager::find()` returns a `std::shared_ptr<InterfaceSession>` (or

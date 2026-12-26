@@ -54,6 +54,11 @@ class InterfaceManager {
   Status start_capture(const std::string& name, CaptureCallback callback, void* user);
   void stop_capture(const std::string& name);
 
+  // Saves captured packets on `name` to a classic pcap file; see
+  // InterfaceSession::start_capture_file() / stop_capture_file().
+  Status start_capture_file(const std::string& name, const std::string& path);
+  Status stop_capture_file(const std::string& name);
+
   Status start_transmit(const std::string& name,
       uint32_t thread_count,
       TransmitProvider provider,

@@ -9,12 +9,17 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 namespace {
 
@@ -72,6 +77,50 @@ uint16_t FrameEtherType(const std::vector<uint8_t>& frame) {
     return 0;
   }
   return static_cast<uint16_t>((frame[12] << 8) | frame[13]);
+}
+
+uint32_t ReadLe32(const std::vector<uint8_t>& bytes, size_t offset) {
+  if (offset + 4 > bytes.size()) return 0;
+  return static_cast<uint32_t>(bytes[offset]) |
+         (static_cast<uint32_t>(bytes[offset + 1]) << 8) |
+         (static_cast<uint32_t>(bytes[offset + 2]) << 16) |
+         (static_cast<uint32_t>(bytes[offset + 3]) << 24);
+}
+
+std::string MakeTempPath() {
+  char tmpl[] = "/tmp/pcap_iface_mgr_capture_XXXXXX";
+  const int fd = ::mkstemp(tmpl);
+  if (fd < 0) return {};
+  ::close(fd);
+  return std::string(tmpl);
+}
+
+bool LoadPcapPackets(const std::string& path,
+                     std::vector<std::vector<uint8_t>>* packets) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+  if (bytes.size() < 24 || ReadLe32(bytes, 0) != 0xa1b2c3d4u) return false;
+  size_t offset = 24;
+  while (offset < bytes.size()) {
+    if (offset + 16 > bytes.size()) return false;
+    const uint32_t ts_sec = ReadLe32(bytes, offset);
+    const uint32_t ts_usec = ReadLe32(bytes, offset + 4);
+    const uint32_t incl_len = ReadLe32(bytes, offset + 8);
+    const uint32_t orig_len = ReadLe32(bytes, offset + 12);
+    offset += 16;
+    if (ts_sec == 0 && ts_usec == 0) return false;
+    if (incl_len > bytes.size() - offset || orig_len != incl_len) return false;
+    packets->emplace_back(bytes.begin() + offset, bytes.begin() + offset + incl_len);
+    offset += incl_len;
+  }
+  return true;
+}
+
+bool ContainsFrame(const std::vector<std::vector<uint8_t>>& packets,
+                   const std::vector<uint8_t>& frame) {
+  return std::find(packets.begin(), packets.end(), frame) != packets.end();
 }
 
 struct CaptureState {
@@ -459,6 +508,167 @@ bool TestConcurrentOpenClose() {
   return true;
 }
 
+bool TestCaptureFileValidation() {
+  pcap_iface_mgr::InterfaceSession session("lo",
+      pcap_iface_mgr::MacAddress(),
+      pcap_iface_mgr::Ipv4Address());
+  bool ok = Expect(session.start_capture_file("") == pcap_iface_mgr::Status::Error,
+      "capture file with empty path should fail");
+  ok &= Expect(session.start_capture_file("/nonexistent_pcap_iface_mgr_dir/out.pcap") ==
+                   pcap_iface_mgr::Status::Error,
+      "capture file on closed session should fail");
+  ok &= Expect(!session.capture_file_active(), "capture file should not be active");
+  ok &= Expect(session.capture_file_path().empty(), "capture file path should be empty");
+  ok &= Expect(session.stop_capture_file() == pcap_iface_mgr::Status::Ok,
+      "stop_capture_file with no active file should succeed");
+
+  pcap_iface_mgr::InterfaceManager manager;
+  ok &= Expect(manager.start_capture_file("unknown_iface", "/tmp/x.pcap") ==
+                   pcap_iface_mgr::Status::Error,
+      "manager start_capture_file on unknown interface should fail");
+  ok &= Expect(manager.stop_capture_file("unknown_iface") == pcap_iface_mgr::Status::Error,
+      "manager stop_capture_file on unknown interface should fail");
+  return ok;
+}
+
+bool TestSessionCaptureToFile() {
+  const std::string path1 = MakeTempPath();
+  const std::string path2 = MakeTempPath();
+  if (!Expect(!path1.empty() && !path2.empty(), "mkstemp failed")) {
+    if (!path1.empty()) ::unlink(path1.c_str());
+    if (!path2.empty()) ::unlink(path2.c_str());
+    return false;
+  }
+
+  CaptureState capture;
+  pcap_iface_mgr::InterfaceSession session("lo",
+      pcap_iface_mgr::MacAddress(),
+      pcap_iface_mgr::Ipv4Address());
+  if (!Expect(session.set_filter("ether proto 0x88b5") == pcap_iface_mgr::Status::Ok,
+          "filter failed for capture file test")) {
+    ::unlink(path1.c_str()); ::unlink(path2.c_str());
+    return false;
+  }
+  if (session.open() != pcap_iface_mgr::Status::Ok) {
+    ::unlink(path1.c_str()); ::unlink(path2.c_str());
+    if (IsPermissionError(session.last_error())) {
+      std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
+          session.last_error().c_str());
+      g_skipped = true;
+      return true;
+    }
+    std::fprintf(stderr, "FAIL: open loopback failed: %s\n", session.last_error().c_str());
+    return false;
+  }
+
+  bool ok = Expect(session.start_capture(CaptureCallback, &capture) ==
+                       pcap_iface_mgr::Status::Ok,
+      "start capture failed for capture file test");
+  ok &= Expect(session.start_capture_file(path1) == pcap_iface_mgr::Status::Ok,
+      "start_capture_file failed");
+  ok &= Expect(session.capture_file_active() && session.capture_file_path() == path1,
+      "capture file state/path mismatch");
+
+  const auto frame1 = MakeFrame(kGoodEtherType, 0x91);
+  const auto frame2 = MakeFrame(kGoodEtherType, 0x92);
+  ok &= Expect(session.send(frame1.data(), static_cast<uint32_t>(frame1.size())) ==
+                   pcap_iface_mgr::Status::Ok,
+      "send frame 1 failed");
+  ok &= Expect(session.send(frame2.data(), static_cast<uint32_t>(frame2.size())) ==
+                   pcap_iface_mgr::Status::Ok,
+      "send frame 2 failed");
+  ok &= Expect(capture.WaitForPayloadMarkers({0x91, 0x92}, std::chrono::milliseconds(2000)),
+      "did not capture frames 1 and 2");
+
+  // Stop saving to the first file without stopping capture.
+  ok &= Expect(session.stop_capture_file() == pcap_iface_mgr::Status::Ok,
+      "stop_capture_file failed");
+  ok &= Expect(!session.capture_file_active() && session.capture_active(),
+      "stop_capture_file should disable file only");
+
+  // Replace/stop capture file while capture is still active.
+  ok &= Expect(session.start_capture_file(path2) == pcap_iface_mgr::Status::Ok,
+      "start_capture_file for second file failed");
+  const auto frame3 = MakeFrame(kGoodEtherType, 0x93);
+  ok &= Expect(session.send(frame3.data(), static_cast<uint32_t>(frame3.size())) ==
+                   pcap_iface_mgr::Status::Ok,
+      "send frame 3 failed");
+  ok &= Expect(capture.WaitForPayloadMarkers({0x93}, std::chrono::milliseconds(2000)),
+      "did not capture frame 3");
+  session.stop_capture(); // closes path2 automatically
+  ok &= Expect(!session.capture_file_active(), "stop_capture should close capture file");
+
+  std::vector<std::vector<uint8_t>> packets1;
+  std::vector<std::vector<uint8_t>> packets2;
+  ok &= Expect(LoadPcapPackets(path1, &packets1), "failed to parse first capture file");
+  ok &= Expect(LoadPcapPackets(path2, &packets2), "failed to parse second capture file");
+  ok &= Expect(ContainsFrame(packets1, frame1) && ContainsFrame(packets1, frame2),
+      "first capture file is missing sent frames");
+  ok &= Expect(!ContainsFrame(packets1, frame3),
+      "first capture file contains frame sent after stop_capture_file");
+  ok &= Expect(ContainsFrame(packets2, frame3),
+      "second capture file is missing sent frame");
+  ok &= Expect(!ContainsFrame(packets2, frame1),
+      "second capture file contains frame from before it was opened");
+
+  session.close();
+  ::unlink(path1.c_str());
+  ::unlink(path2.c_str());
+  return ok;
+}
+
+bool TestManagerCaptureToFile() {
+  pcap_iface_mgr::InterfaceManager manager;
+  if (!Expect(manager.refresh() == pcap_iface_mgr::Status::Ok,
+          "refresh failed for capture file test")) {
+    return false;
+  }
+  if (!manager.has_interface("lo")) {
+    std::fprintf(stderr, "SKIP: loopback interface lo is not available\n");
+    g_skipped = true;
+    return true;
+  }
+  if (manager.open("lo") != pcap_iface_mgr::Status::Ok) {
+    if (IsPermissionError(manager.last_error())) {
+      std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
+          manager.last_error().c_str());
+      g_skipped = true;
+      return true;
+    }
+    std::fprintf(stderr, "FAIL: manager open loopback failed: %s\n",
+        manager.last_error().c_str());
+    return false;
+  }
+
+  const std::string path = MakeTempPath();
+  if (!Expect(!path.empty(), "mkstemp failed")) {
+    manager.close("lo");
+    return false;
+  }
+  auto session = manager.find("lo");
+  bool ok = Expect(session != nullptr, "manager did not return loopback session");
+  ok &= Expect(manager.start_capture_file("lo", path) == pcap_iface_mgr::Status::Ok,
+      "manager start_capture_file failed");
+  if (ok) {
+    const auto frame = MakeFrame(kGoodEtherType, 0x95);
+    ok &= Expect(session->send(frame.data(), static_cast<uint32_t>(frame.size())) ==
+                     pcap_iface_mgr::Status::Ok,
+        "send frame for manager capture file failed");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    manager.stop_capture("lo");
+    ok &= Expect(!session->capture_file_active(),
+        "manager stop_capture should close capture file");
+    std::vector<std::vector<uint8_t>> packets;
+    ok &= Expect(LoadPcapPackets(path, &packets),
+        "failed to parse manager capture file");
+    ok &= Expect(ContainsFrame(packets, frame),
+        "manager capture file is missing sent frame");
+  }
+  manager.close("lo");
+  ::unlink(path.c_str());
+  return ok;
+}
+
 bool TestManagerTransmitAndFilter() {
   CaptureState capture;
   TransmitState transmit;
@@ -596,6 +806,9 @@ int main() {
   ok &= TestFilterChangeWhileCapturing();
   ok &= TestOversizedCaptureIsDroppedAndCounted();
   ok &= TestConcurrentOpenClose();
+  ok &= TestCaptureFileValidation();
+  ok &= TestSessionCaptureToFile();
+  ok &= TestManagerCaptureToFile();
   if (!ok) {
     return 1;
   }
