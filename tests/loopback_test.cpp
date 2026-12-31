@@ -268,6 +268,8 @@ bool TestSessionSendReceive() {
     return false;
   }
 
+  ok &= Expect(!session.is_open(), "session reports closed before open");
+
   if (session.open() != pcap_iface_mgr::Status::Ok) {
     if (IsPermissionError(session.last_error())) {
       std::fprintf(stderr, "SKIP: loopback capture requires privileges: %s\n",
@@ -279,6 +281,8 @@ bool TestSessionSendReceive() {
         session.last_error().c_str());
     return false;
   }
+
+  ok &= Expect(session.is_open(), "session reports open after open()");
 
   if (!Expect(session.start_capture(CaptureCallback, &capture) ==
                   pcap_iface_mgr::Status::Ok,
@@ -316,6 +320,7 @@ bool TestSessionSendReceive() {
       "loopback RX byte count was not updated");
 
   session.close();
+  ok &= Expect(!session.is_open(), "session reports closed after close()");
   return ok;
 }
 

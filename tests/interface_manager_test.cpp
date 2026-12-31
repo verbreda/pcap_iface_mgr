@@ -196,6 +196,106 @@ bool TestConcurrentRefreshWhileStatsRun() {
   return Expect(!mgr.stats_updates_active(), "stats updates stopped after concurrent refresh");
 }
 
+// Exercises every public InterfaceManager wrapper for both the failure path
+// (unknown interface, or an interface that cannot be opened) and the
+// forwarding path (a registered session). This covers the thin wrapper bodies
+// without requiring capture privileges; privileged success paths are exercised
+// by the loopback integration test.
+bool TestManagerPublicWrappers() {
+  pcap_iface_mgr::InterfaceManager mgr;
+  mgr.stop_stats_updates();
+
+  const std::string missing = "no-such-interface";
+  const auto expect_error = [&](const char* what,
+                                pcap_iface_mgr::Status status) {
+    const bool failed = Expect(status == pcap_iface_mgr::Status::Error, what);
+    return failed &&
+           Expect(!mgr.last_error().empty(), "last_error is set after failure");
+  };
+  const auto capture_cb = [](pcap_iface_mgr::InterfaceSession&,
+                             const pcap_iface_mgr::CapturedPacket&, void*) {};
+  const auto transmit_cb = [](pcap_iface_mgr::InterfaceSession&,
+                              pcap_iface_mgr::TransmitFrame&, void*) {
+    return false;
+  };
+
+  bool ok = true;
+
+  // Unknown-interface error paths for every status-returning wrapper.
+  ok &= expect_error("open(unknown) fails", mgr.open(missing));
+  ok &= expect_error("close(unknown) fails", mgr.close(missing));
+  ok &= expect_error("start_capture(unknown) fails",
+      mgr.start_capture(missing, capture_cb, nullptr));
+  ok &= expect_error("start_capture_file(unknown) fails",
+      mgr.start_capture_file(missing, "/tmp/pcap_iface_mgr_unused.pcap"));
+  ok &= expect_error("stop_capture_file(unknown) fails",
+      mgr.stop_capture_file(missing));
+  ok &= expect_error("start_transmit(unknown) fails",
+      mgr.start_transmit(missing, 1, transmit_cb, nullptr));
+  ok &= expect_error("set_filter(unknown) fails", mgr.set_filter(missing, "ip"));
+
+  // Void wrappers must tolerate unknown names.
+  mgr.stop_capture(missing);
+  mgr.stop_transmit(missing);
+  mgr.close_all();
+
+  ok &= Expect(mgr.find(missing) == nullptr, "find(unknown) returns nullptr");
+  ok &= Expect(!mgr.has_interface(missing), "has_interface(unknown) is false");
+
+  // Register a session from a discovery result so wrappers can forward to it.
+  pcap_iface_mgr::InterfaceInfo info;
+  info.name = "synthetic0";
+  const std::vector<pcap_iface_mgr::InterfaceInfo> present{info};
+  ok &= Expect(mgr.refresh(present) == pcap_iface_mgr::Status::Ok,
+      "refresh with synthetic interface succeeds");
+  ok &= Expect(mgr.has_interface("synthetic0"), "has_interface sees synthetic");
+  ok &= Expect(mgr.interfaces().size() == 1 &&
+                   mgr.interfaces()[0].name == "synthetic0",
+      "interfaces() lists the synthetic session");
+
+  // const find overload returns a const session view.
+  const pcap_iface_mgr::InterfaceManager& const_mgr = mgr;
+  const std::shared_ptr<const pcap_iface_mgr::InterfaceSession> const_session =
+      const_mgr.find("synthetic0");
+  ok &= Expect(const_session != nullptr && const_session->name() == "synthetic0",
+      "const find returns the synthetic session");
+  ok &= Expect(const_mgr.find(missing) == nullptr,
+      "const find(unknown) returns nullptr");
+
+  auto session = mgr.find("synthetic0");
+  ok &= Expect(session != nullptr, "find returns the synthetic session");
+  ok &= Expect(!session->is_open(), "a fresh session reports closed");
+
+  // set_filter validates and caches success/failure without opening.
+  ok &= Expect(mgr.set_filter("synthetic0", "ether proto 0x88b5") ==
+                   pcap_iface_mgr::Status::Ok,
+      "set_filter forwards a valid filter");
+  ok &= expect_error("set_filter forwards an invalid filter",
+      mgr.set_filter("synthetic0", "this is not a valid filter"));
+
+  // synthetic0 cannot be opened, so the open-dependent wrappers surface the
+  // underlying error through the manager.
+  ok &= expect_error("open(synthetic) fails", mgr.open("synthetic0"));
+  ok &= expect_error("start_capture on closed interface fails",
+      mgr.start_capture("synthetic0", capture_cb, nullptr));
+  mgr.stop_capture("synthetic0");
+  ok &= expect_error("start_capture_file on closed interface fails",
+      mgr.start_capture_file("synthetic0", "/tmp/pcap_iface_mgr_unused.pcap"));
+  ok &= Expect(mgr.stop_capture_file("synthetic0") == pcap_iface_mgr::Status::Ok,
+      "stop_capture_file with no active file succeeds");
+  ok &= expect_error("start_transmit on closed interface fails",
+      mgr.start_transmit("synthetic0", 2, transmit_cb, nullptr));
+  mgr.stop_transmit("synthetic0");
+
+  // close() on a never-opened session succeeds; close_all() forwards to all.
+  ok &= Expect(mgr.close("synthetic0") == pcap_iface_mgr::Status::Ok,
+      "close on a closed session succeeds");
+  mgr.close_all();
+
+  mgr.update_stats(10);
+  return ok;
+}
+
 } // namespace
 
 int main() {
@@ -206,6 +306,7 @@ int main() {
   ok &= TestConcurrentRefreshWhileStatsRun();
   ok &= TestConcurrentOpenCloseRefresh();
   ok &= TestEventCallbackPropagation();
+  ok &= TestManagerPublicWrappers();
   if (!ok) {
     return 1;
   }
