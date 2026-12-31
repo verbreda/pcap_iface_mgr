@@ -2,7 +2,7 @@
 # Copyright (c) 2026 David Verbree
 
 cmake_minimum_required(VERSION 3.16)
-project(pcap_iface_mgr VERSION 0.1.0 LANGUAGES CXX)
+project(pcap_iface_mgr VERSION 1.0.0 LANGUAGES CXX)
 
 include(CTest)
 include(GNUInstallDirs)

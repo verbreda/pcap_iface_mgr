@@ -1,6 +1,7 @@
 # pcap_iface_mgr
 
 [![CI](https://github.com/verbreda/pcap_iface_mgr/actions/workflows/ci.yml/badge.svg)](https://github.com/verbreda/pcap_iface_mgr/actions/workflows/ci.yml)
+[![Coverage](https://verbreda.github.io/pcap_iface_mgr/)](https://verbreda.github.io/pcap_iface_mgr/)
 
 Small C++17 library for Linux interface discovery, libpcap capture/transmit, and per-interface packet statistics.
 
@@ -68,6 +69,7 @@ The test suite includes:
 - `pcap_iface_mgr_auto_stats` — default, reconfigured, stopped, and restarted stats updates
 - `pcap_iface_mgr_loopback` — loopback send/receive, capture filtering, transmit workers, capture-to-file saving, and counter checks
 - `pcap_iface_mgr_pcap_writer` — pcap file format/round-trip, validation/error paths, and concurrent writes
+- `pcap_iface_mgr_types` — MAC/IPv4 address zero detection and string formatting
 
 The loopback send/receive integration tests need raw-capture privileges (`CAP_NET_RAW` or root).
 Without those privileges CTest reports the loopback test as skipped; in CI they are run with sudo
@@ -89,6 +91,19 @@ cmake --build build/coverage -j
 ctest --test-dir build/coverage --output-on-failure
 # then run gcovr/lcov against build/coverage as desired
 ```
+
+Alternatively, `scripts/coverage.sh [build-dir]` builds with coverage, runs the
+whole suite (granting the loopback test its capture capabilities when possible),
+and emits a Cobertura XML report (`coverage.xml`) plus an HTML details tree
+(`coverage-html/`) under the build directory. Requires `gcovr`:
+
+```bash
+bash scripts/coverage.sh build/coverage
+```
+
+CI runs this on every push and pull request: the summary is added to the run
+page, the XML and HTML reports are uploaded as artifacts, and on `main` the HTML
+dashboard is published to GitHub Pages.
 
 ## Integration
 
