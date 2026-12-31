@@ -113,35 +113,63 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes cmake g++ libpcap-dev gcovr
+          sudo apt-get install --yes cmake g++ libpcap-dev gcovr libcap2-bin
 
-      - name: Configure
-        run: >-
-          cmake -S . -B build/coverage
-          -DCMAKE_BUILD_TYPE=Debug
-          -DBUILD_TESTING=ON
-          -DPCAP_IFACE_MGR_BUILD_TESTS=ON
-          -DPCAP_IFACE_MGR_ENABLE_COVERAGE=ON
+      - name: Build, test, and report coverage
+        run: bash scripts/coverage.sh build/coverage
 
-      - name: Build
-        run: cmake --build build/coverage --parallel 2
-
-      - name: Run tests
-        run: ctest --test-dir build/coverage --output-on-failure -E loopback
-
-      - name: Generate coverage report
-        run: |
-          gcovr -r . build/coverage --xml-pretty --output build/coverage/coverage.xml --print-summary
-
-      - name: Upload coverage report
-        uses: actions/upload-artifact@v4
+      - name: Upload coverage report (Cobertura XML)
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: build/coverage/coverage.xml
+          if-no-files-found: warn
+
+      - name: Upload coverage HTML report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-html
+          path: build/coverage/coverage-html
+          if-no-files-found: warn
+
+  coverage-pages:
+    name: Publish coverage dashboard
+    needs: coverage
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download coverage HTML
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-html
+          path: coverage-html
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: coverage-html
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
